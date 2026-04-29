@@ -101,8 +101,44 @@ class DatabaseManager:
             )
         ''')
 
+        # 在线媒体库表（与本地媒体库独立，存 BV号/page_url 永久有效）
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS online_media (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                title       TEXT NOT NULL,
+                author      TEXT DEFAULT '-',
+                duration    INTEGER DEFAULT 0,
+                page_url    TEXT UNIQUE NOT NULL,
+                bvid        TEXT DEFAULT '-',
+                thumbnail_url TEXT DEFAULT '',
+                platform    TEXT DEFAULT 'bilibili',
+                view_count  INTEGER DEFAULT 0,
+                description TEXT DEFAULT '-',
+                added_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
         self.conn.commit()
-    
+        # 迁移保护：对已存在的旧库执行 ADD COLUMN（忽略"already exists"错误）
+        self._migrate()
+
+    def _migrate(self):
+        """增量迁移：向已有表添加新列（可多次安全执行）"""
+        _safe_alters = [
+            ("online_media", "author",           "TEXT DEFAULT '-'"),
+            ("online_media", "bvid",             "TEXT DEFAULT '-'"),
+            ("online_media", "view_count",       "INTEGER DEFAULT 0"),
+            ("online_media", "description",      "TEXT DEFAULT '-'"),
+            # 支持在线媒体加入本地歌单
+            ("playlist_items", "online_media_id", "INTEGER DEFAULT 0"),
+        ]
+        for table, col, typedef in _safe_alters:
+            try:
+                self.cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typedef}")
+                self.conn.commit()
+            except Exception:
+                pass   # 列已存在，忽略
+
     def add_media(self, media_info: Dict) -> int:
         """
         添加媒体资产
@@ -295,17 +331,59 @@ class DatabaseManager:
         self.conn.commit()
 
     def get_playlist_items(self, playlist_id: int) -> List[Dict]:
-        """获取歌单内所有曲目（按 position 排序），含媒体详情"""
+        """获取歌单内所有曲目（按 position 排序），含本地媒体和在线媒体"""
         self.cursor.execute('''
             SELECT ma.id, ma.title, ma.artist, ma.duration, ma.file_path,
                    ma.format, ma.thumbnail_url, ma.source_url, ma.file_size,
-                   ma.created_at, pi.position, pi.id AS item_id
+                   ma.created_at, pi.position, pi.id AS item_id,
+                   0 AS is_online, 0 AS online_media_id, '' AS bvid, '' AS page_url
             FROM playlist_items pi
-            JOIN media_assets ma ON ma.id = pi.media_id
+            JOIN media_assets ma ON ma.id = pi.media_id AND pi.media_id > 0
             WHERE pi.playlist_id = ?
-            ORDER BY pi.position ASC
-        ''', (playlist_id,))
+
+            UNION ALL
+
+            SELECT om.id, om.title, om.author AS artist, om.duration,
+                   om.page_url AS file_path, 'online' AS format, om.thumbnail_url,
+                   om.page_url AS source_url, 0 AS file_size,
+                   om.added_at AS created_at, pi.position, pi.id AS item_id,
+                   1 AS is_online, om.id AS online_media_id, om.bvid, om.page_url
+            FROM playlist_items pi
+            JOIN online_media om ON om.id = pi.online_media_id AND pi.online_media_id > 0
+            WHERE pi.playlist_id = ?
+
+            ORDER BY position ASC
+        ''', (playlist_id, playlist_id))
         return [dict(r) for r in self.cursor.fetchall()]
+
+    def add_online_to_playlist(self, playlist_id: int, online_media_id: int) -> bool:
+        """将在线媒体加入歌单，已存在则跳过；返回是否实际插入"""
+        self.cursor.execute(
+            'SELECT 1 FROM playlist_items WHERE playlist_id=? AND online_media_id=?',
+            (playlist_id, online_media_id)
+        )
+        if self.cursor.fetchone():
+            return False
+        self.cursor.execute(
+            'SELECT COALESCE(MAX(position), -1) FROM playlist_items WHERE playlist_id=?',
+            (playlist_id,)
+        )
+        max_pos = self.cursor.fetchone()[0]
+        self.cursor.execute(
+            'INSERT INTO playlist_items (playlist_id, media_id, online_media_id, position) '
+            'VALUES (?, 0, ?, ?)',
+            (playlist_id, online_media_id, max_pos + 1)
+        )
+        self.conn.commit()
+        return True
+
+    def remove_online_from_playlist(self, playlist_id: int, online_media_id: int):
+        """从歌单移除在线媒体条目"""
+        self.cursor.execute(
+            'DELETE FROM playlist_items WHERE playlist_id=? AND online_media_id=?',
+            (playlist_id, online_media_id)
+        )
+        self.conn.commit()
 
     # ══════════════════════════════════════════════════
     # 播放历史 / 听歌统计
@@ -383,3 +461,92 @@ class DatabaseManager:
             LIMIT ?
         ''', (limit,))
         return [dict(r) for r in self.cursor.fetchall()]
+
+    # ══════════════════════════════════════════════════
+    # 在线媒体库 CRUD
+    # ══════════════════════════════════════════════════
+
+    def add_online_media(self, info: Dict) -> int:
+        """添加或更新在线媒体记录，返回 id。
+        
+        info 字段（均可选，除 page_url）：
+          title, author, duration, page_url, bvid,
+          thumbnail_url, platform, view_count, description
+        """
+        def _parse_duration(val) -> int:
+            """将 duration 转为整数秒：支持 int/float、'MM:SS'、'HH:MM:SS' 格式。"""
+            if not val:
+                return 0
+            if isinstance(val, (int, float)):
+                return int(val)
+            s = str(val).strip()
+            parts = s.split(':')
+            try:
+                if len(parts) == 1:
+                    return int(float(parts[0]))
+                elif len(parts) == 2:
+                    return int(parts[0]) * 60 + int(parts[1])
+                else:
+                    return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+            except (ValueError, IndexError):
+                return 0
+
+        self.cursor.execute('''
+            INSERT INTO online_media
+                (title, author, duration, page_url, bvid,
+                 thumbnail_url, platform, view_count, description)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(page_url) DO UPDATE SET
+                title         = excluded.title,
+                author        = excluded.author,
+                duration      = excluded.duration,
+                bvid          = excluded.bvid,
+                thumbnail_url = excluded.thumbnail_url,
+                platform      = excluded.platform,
+                view_count    = excluded.view_count,
+                description   = excluded.description
+        ''', (
+            info.get('title') or info.get('fulltitle') or '-',
+            info.get('author') or info.get('uploader') or info.get('artist') or '-',
+            _parse_duration(info.get('duration') or info.get('duration_sec')),
+            info.get('page_url') or info.get('url') or info.get('webpage_url') or '',
+            info.get('bvid') or info.get('id') or '-',
+            info.get('thumbnail_url') or info.get('thumbnail') or info.get('pic') or '',
+            info.get('platform', 'bilibili'),
+            int(info.get('view_count') or info.get('play') or 0),
+            info.get('description') or '-',
+        ))
+        self.conn.commit()
+        return self.cursor.lastrowid
+
+    def get_online_media_all(self) -> List[Dict]:
+        """返回全部在线媒体，按添加时间倒序"""
+        self.cursor.execute('''
+            SELECT id, title, author, duration, page_url, bvid,
+                   thumbnail_url, platform, view_count, description, added_at
+            FROM online_media
+            ORDER BY added_at DESC
+        ''')
+        return [dict(r) for r in self.cursor.fetchall()]
+
+    def get_online_media_by_url(self, page_url: str) -> Optional[Dict]:
+        """根据 page_url 查找在线媒体"""
+        self.cursor.execute(
+            'SELECT * FROM online_media WHERE page_url = ?', (page_url,)
+        )
+        row = self.cursor.fetchone()
+        return dict(row) if row else None
+
+    def get_online_media_by_id(self, media_id: int) -> Optional[Dict]:
+        """根据 id 查找在线媒体"""
+        self.cursor.execute(
+            'SELECT * FROM online_media WHERE id = ?', (media_id,)
+        )
+        row = self.cursor.fetchone()
+        return dict(row) if row else None
+
+    def delete_online_media(self, media_id: int) -> bool:
+        """删除在线媒体记录，返回是否成功"""
+        self.cursor.execute('DELETE FROM online_media WHERE id = ?', (media_id,))
+        self.conn.commit()
+        return self.cursor.rowcount > 0

@@ -26,6 +26,7 @@ class ConfigManager:
         'player': {
             'default_volume': 80,
             'auto_play': False,
+            'online_audio_quality': 'best',   # best / high / medium / low
         },
         'ui': {
             'theme': 'light',
@@ -191,3 +192,22 @@ class ConfigManager:
     def is_auto_cover_enabled(self) -> bool:
         """是否启用自动封面"""
         return self.get('download.auto_cover', True)
+
+    # ── 搜索历史 ─────────────────────────────────────────────────────
+    def get_search_history(self) -> list:
+        """返回搜索历史列表（最新在前）"""
+        return self.get('search_history', [])
+
+    def add_search_history(self, keyword: str, max_count: int = 50):
+        """将关键词添加到搜索历史最前面（去重，超出 max_count 时截断）"""
+        if not keyword or not keyword.strip():
+            return
+        keyword = keyword.strip()
+        hist = self.get_search_history()
+        hist = [k for k in hist if k != keyword]
+        hist.insert(0, keyword)
+        self.set('search_history', hist[:max_count])
+
+    def clear_search_history(self):
+        """清空搜索历史"""
+        self.set('search_history', [])

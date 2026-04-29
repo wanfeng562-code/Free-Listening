@@ -97,6 +97,8 @@ class PlaylistWidget(QWidget):
     play_item_requested = pyqtSignal(dict)
     #: 下一首播放 → media_dict
     play_next_requested = pyqtSignal(dict)
+    #: 在线媒体播放（歌单中包含在线条目时发出）
+    play_online_requested = pyqtSignal(dict)
 
     # ── 样式常量 ──────────────────────────────────────────────
     _SIDEBAR_STYLE = """
@@ -356,10 +358,13 @@ class PlaylistWidget(QWidget):
             title = t.get("title", "未知标题")
             artist = t.get("artist", "")
             dur = _fmt_dur(t.get("duration", 0))
-            line1 = f"  {idx + 1:02d}.  {title}"
+            prefix = "\U0001f310 " if t.get("is_online") else ""
+            line1 = f"  {idx + 1:02d}.  {prefix}{title}"
             line2 = f"         {artist}  {dur}" if artist else f"         {dur}"
             item = QListWidgetItem(f"{line1}\n{line2}")
             item.setData(Qt.ItemDataRole.UserRole, idx)
+            if t.get("is_online"):
+                item.setForeground(QColor("#1e8bc3"))
             self._track_list.addItem(item)
 
     # ──────────────────────── 事件处理 ────────────────────────
@@ -378,20 +383,36 @@ class PlaylistWidget(QWidget):
         row = index.row()
         if 0 <= row < len(self._tracks):
             t = self._tracks[row]
+            if t.get("is_online"):
+                self.play_online_requested.emit({
+                    "title":     t.get("title", ""),
+                    "author":    t.get("artist", ""),
+                    "bvid":      t.get("bvid", ""),
+                    "page_url":  t.get("page_url", "") or t.get("file_path", ""),
+                    "url":       t.get("page_url", "") or t.get("file_path", ""),
+                    "thumbnail": t.get("thumbnail_url", ""),
+                    "duration":  t.get("duration", 0),
+                    "platform":  "bilibili",
+                })
+                return
             fp = t.get("file_path", "")
             if not fp or not os.path.exists(fp):
                 QMessageBox.warning(self, "文件不存在", f"找不到文件：\n{fp}")
                 return
-            # 传递完整元数据 dict（包括 duration / artist / thumbnail_url 等）
-            media_list = list(self._tracks)
-            self.play_list_requested.emit(media_list, row)
+            # 仅传递本地曲目列表，跳过在线项
+            local_tracks = [t2 for t2 in self._tracks if not t2.get("is_online")]
+            local_row = sum(1 for t2 in self._tracks[:row] if not t2.get("is_online"))
+            self.play_list_requested.emit(local_tracks, local_row)
 
     def _play_all(self):
         if not self._tracks:
             return
-        # 传递完整元数据列表，不只是 file_path+title
-        media_list = list(self._tracks)
-        self.play_list_requested.emit(media_list, 0)
+        # 仅将本地曲目加入播放列表；在线曲目需单独播放
+        local_tracks = [t for t in self._tracks if not t.get("is_online")]
+        if not local_tracks:
+            QMessageBox.information(self, "提示", "歌单内全部为在线媒体，请双击单首播放。")
+            return
+        self.play_list_requested.emit(local_tracks, 0)
 
     # ──────────────────────── 歌单操作 ────────────────────────
     def _create_playlist(self):
@@ -467,7 +488,12 @@ class PlaylistWidget(QWidget):
         row = rows[0]
         if 0 <= row < len(self._tracks):
             t = self._tracks[row]
-            self._db.remove_from_playlist(self._current_playlist_id, t["id"])
+            if t.get("is_online"):
+                self._db.remove_online_from_playlist(
+                    self._current_playlist_id, t["online_media_id"]
+                )
+            else:
+                self._db.remove_from_playlist(self._current_playlist_id, t["id"])
             self._load_tracks(self._current_playlist_id)
             self._refresh_playlists()
 
@@ -488,17 +514,36 @@ class PlaylistWidget(QWidget):
 
         chosen = menu.exec(self._track_list.mapToGlobal(pos))
         if chosen == act_play:
-            fp = t.get("file_path", "")
-            if not fp or not os.path.exists(fp):
-                QMessageBox.warning(self, "文件不存在", f"找不到文件：\n{fp}")
-                return
-            # 使用完整 track 字典列表（与双击行为一致）
-            self.play_list_requested.emit(list(self._tracks), row)
+            if t.get("is_online"):
+                self.play_online_requested.emit({
+                    "title":     t.get("title", ""),
+                    "author":    t.get("artist", ""),
+                    "bvid":      t.get("bvid", ""),
+                    "page_url":  t.get("page_url", "") or t.get("file_path", ""),
+                    "url":       t.get("page_url", "") or t.get("file_path", ""),
+                    "thumbnail": t.get("thumbnail_url", ""),
+                    "duration":  t.get("duration", 0),
+                    "platform":  "bilibili",
+                })
+            else:
+                fp = t.get("file_path", "")
+                if not fp or not os.path.exists(fp):
+                    QMessageBox.warning(self, "文件不存在", f"找不到文件：\n{fp}")
+                    return
+                # 使用完整 track 字典列表（与双击行为一致）
+                local_tracks = [t2 for t2 in self._tracks if not t2.get("is_online")]
+                local_row = sum(1 for t2 in self._tracks[:self._tracks.index(t)] if not t2.get("is_online"))
+                self.play_list_requested.emit(local_tracks, local_row)
         elif chosen == act_play_next:
             # 传递完整字典确保详情栏正确显示
             self.play_next_requested.emit(dict(t))
         elif chosen == act_remove:
-            self._db.remove_from_playlist(self._current_playlist_id, t["id"])
+            if t.get("is_online"):
+                self._db.remove_online_from_playlist(
+                    self._current_playlist_id, t["online_media_id"]
+                )
+            else:
+                self._db.remove_from_playlist(self._current_playlist_id, t["id"])
             self._load_tracks(self._current_playlist_id)
             self._refresh_playlists()
 
@@ -510,6 +555,12 @@ class PlaylistWidget(QWidget):
             self._load_tracks(playlist_id)
         self._refresh_playlists()
         return ok
+
+    def add_online_media_to_playlist_silent(self, playlist_id: int):
+        """外部调用：在线媒体已加入歌单后，静默刷新歌单显示（若当前正在展示该歌单）"""
+        if self._current_playlist_id == playlist_id:
+            self._load_tracks(playlist_id)
+        self._refresh_playlists()
 
     def get_playlists_for_menu(self) -> list:
         """返回歌单列表供外部菜单使用 [(id, name), ...]"""

@@ -31,6 +31,7 @@ from PyQt6.QtGui import QFont, QKeySequence, QDesktopServices, QAction
 from .MainWindow_ui import Ui_MainWindow
 from ..services.facade import SystemFacade
 from ..services.search_worker import SearchWorker, FormatWorker, AccountWorker
+from ..services.online_stream_worker import OnlineStreamWorker
 from ..core.config import ConfigManager
 from .widgets.video_card import VideoCard
 from .widgets.download_dialog import DownloadDialog
@@ -41,6 +42,9 @@ from .widgets.statistics_widget import StatisticsWidget
 from .widgets.playlist_widget import PlaylistWidget
 from .widgets.play_queue_widget import PlayQueueWidget
 from .widgets.hotkey_settings_widget import HotkeySettingsWidget
+from .widgets.buffered_progress_bar import PlayerProgressWidget
+from .widgets.online_format_dialog import OnlineFormatDialog, FormatFetchWorker
+from .widgets.online_library_widget import OnlineLibraryWidget
 from ..core.hotkey_manager import HotkeyManager
 
 try:
@@ -76,6 +80,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.facade = SystemFacade()
         self._search_worker = None
         self._format_workers = []
+        self._online_stream_workers: list = []   # 防止 QThread 被 GC 回收
+        self._stream_proxy = None                # 当前活跃的 BilibiliStreamProxy
         self._search_mode = "keyword"
 
         # 搜索状态
@@ -86,6 +92,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
         self._resize_timer.timeout.connect(self._relayout_cards)
+
+        # 在线播放队列和当前流信息（用于过期自动重提取）
+        self._online_queue: list[dict] = []
+        self._current_online_info: dict = {}
 
         self._cfg = ConfigManager()
 
@@ -113,6 +123,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._init_settings_nav_btn()
         self._rebuild_playlist_page()   # 我的歌单页
         self._init_playlist_nav_btn()
+        self._rebuild_online_library_page()   # 在线媒体库页
+        self._init_online_library_nav_btn()
         self._init_now_playing_nav_btn()   # 正在播放导航按钒
         self._init_play_modes()         # 播放模式
         self._init_play_queue_panel()   # 播放队列面板
@@ -123,6 +135,17 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._init_hotkeys()            # 快捷键（本地 + 全局）
         self.log_action("系统启动完成，欢迎使用本地音视频资源管理系统")
         self.statusbar.hide()   # 隐藏底部状态栏（含右下角尺寸拉伸手柄）
+
+        # ── 防止最大化时超出 Windows 任务栏 ─────────────────────────
+        # Qt6 在 Windows 上最大化时有时使用 screen().geometry()（包含任务栏区域）
+        # 而非 availableGeometry()，导致窗口底部被任务栏遮住。
+        # 将主窗口的最大高度限制为屏幕可用高度即可修复。
+        try:
+            from PyQt6.QtWidgets import QApplication as _QApp
+            _avail = _QApp.primaryScreen().availableGeometry()
+            self.setMaximumSize(_avail.width(), _avail.height())
+        except Exception:
+            pass
 
     # ══════════════════════════════════════════════════
     # UI 初始化
@@ -324,6 +347,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         self.btnSearch.clicked.connect(self._on_search_clicked)
         self.searchInput.returnPressed.connect(self._on_search_clicked)
+        self._init_search_history_popup()  # 搜索历史下拉弹窗
 
         self._btnPrevPage.clicked.connect(self._on_prev_page)
         self._btnNextPage.clicked.connect(self._on_next_page)
@@ -824,6 +848,170 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     # 搜索模式切换
     # ══════════════════════════════════════════════════
 
+    # ── 搜索历史弹窗 ──────────────────────────────────────────────────
+
+    def _init_search_history_popup(self):
+        """创建搜索历史下拉弹窗（普通子控件，不使用 Popup 窗口类型，避免键盘焦点被劫持）"""
+        from PyQt6.QtWidgets import QListWidget
+        from PyQt6.QtCore import Qt as _Qt
+
+        # 作为主窗口的普通子控件，不设置任何顶级窗口标志
+        # 这样键盘事件始终由 searchInput 接收，不会被弹窗截获
+        popup = QListWidget(self)
+        popup.setStyleSheet("""
+            QListWidget {
+                border: 1px solid #bdc3c7;
+                border-radius: 4px;
+                background: #ffffff;
+                font-size: 13px;
+                outline: none;
+            }
+            QListWidget::item {
+                padding: 6px 12px;
+                color: #2c3e50;
+            }
+            QListWidget::item:hover, QListWidget::item:selected {
+                background: #eaf4fd;
+                color: #2980b9;
+            }
+        """)
+        popup.setFocusPolicy(_Qt.FocusPolicy.NoFocus)
+        popup.setHorizontalScrollBarPolicy(_Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # 子控件需要提升到最顶层，防止被其他控件遮挡
+        popup.raise_()
+        popup.hide()
+
+        popup.itemClicked.connect(self._on_history_item_clicked)
+        self._history_popup = popup
+
+        # 用事件过滤器监听 searchInput 的 FocusIn / FocusOut
+        self.searchInput.installEventFilter(self)
+        # 用户开始输入时立即收起弹窗，避免遮挡输入
+        self.searchInput.textEdited.connect(lambda: self._history_popup.hide())
+
+    def eventFilter(self, obj, event):
+        """拦截 searchInput 的焦点/按键事件以控制历史弹窗"""
+        from PyQt6.QtCore import QEvent
+        if obj is self.searchInput:
+            if event.type() == QEvent.Type.FocusIn:
+                self._show_history_popup()
+            elif event.type() == QEvent.Type.FocusOut:
+                # 延迟隐藏，以免点击弹窗条目前就收起
+                QTimer.singleShot(150, self._history_popup.hide)
+            elif event.type() == QEvent.Type.KeyPress:
+                from PyQt6.QtCore import Qt as _Qt
+                if event.key() == _Qt.Key.Key_Escape:
+                    self._history_popup.hide()
+        return super().eventFilter(obj, event)
+
+    def _show_history_popup(self):
+        """填充并显示历史弹窗（定位为主窗口子控件坐标）"""
+        from PyQt6.QtWidgets import QListWidgetItem
+        from PyQt6.QtCore import Qt as _Qt
+
+        hist_all = self._cfg.get_search_history()
+        hist = hist_all[:10]
+        if not hist:
+            self._history_popup.hide()
+            return
+
+        self._history_popup.clear()
+        for kw in hist:
+            item = QListWidgetItem("🕒  " + kw)
+            item.setData(_Qt.ItemDataRole.UserRole, kw)
+            self._history_popup.addItem(item)
+
+        if len(hist_all) > 10:
+            more = QListWidgetItem("📋  查看更多历史记录…")
+            more.setData(_Qt.ItemDataRole.UserRole, "__MORE__")
+            self._history_popup.addItem(more)
+
+        # 将 searchInput 底部左角坐标转换为主窗口坐标系
+        global_pos = self.searchInput.mapToGlobal(
+            self.searchInput.rect().bottomLeft()
+        )
+        local_pos = self.mapFromGlobal(global_pos)
+        w = self.searchInput.width()
+        row_h = self._history_popup.sizeHintForRow(0) + 2
+        popup_h = min(self._history_popup.count() * row_h + 6, 320)
+        self._history_popup.setGeometry(local_pos.x(), local_pos.y(), w, popup_h)
+        self._history_popup.raise_()
+        self._history_popup.show()
+
+    def _on_history_item_clicked(self, item):
+        from PyQt6.QtCore import Qt as _Qt
+        val = item.data(_Qt.ItemDataRole.UserRole)
+        self._history_popup.hide()
+        if val == "__MORE__":
+            self._show_full_history_dialog()
+        else:
+            self.searchInput.setText(val)
+            self._on_search_clicked()
+
+    def _show_full_history_dialog(self):
+        """弹出完整搜索历史对话框"""
+        from PyQt6.QtWidgets import (
+            QDialog, QVBoxLayout, QHBoxLayout, QListWidget,
+            QListWidgetItem, QPushButton, QLabel
+        )
+        from PyQt6.QtCore import Qt as _Qt
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("搜索历史")
+        dlg.resize(420, 500)
+        lay = QVBoxLayout(dlg)
+
+        lbl = QLabel("点击条目可直接搜索：")
+        lbl.setStyleSheet("font-size: 12px; color: #555;")
+        lay.addWidget(lbl)
+
+        lst = QListWidget()
+        lst.setStyleSheet("""
+            QListWidget { font-size: 13px; }
+            QListWidget::item { padding: 6px 10px; }
+            QListWidget::item:hover { background: #eaf4fd; color: #2980b9; }
+        """)
+        for kw in self._cfg.get_search_history():
+            item = QListWidgetItem("🕒  " + kw)
+            item.setData(_Qt.ItemDataRole.UserRole, kw)
+            lst.addItem(item)
+        lay.addWidget(lst)
+
+        btn_row = QHBoxLayout()
+        btn_clear = QPushButton("🗑 清空历史")
+        btn_clear.setStyleSheet(
+            "QPushButton{border:1px solid #e74c3c;border-radius:4px;"
+            "font-size:12px;padding:4px 14px;color:#e74c3c;}"
+            "QPushButton:hover{background:#fdecea;}"
+        )
+        btn_close = QPushButton("关闭")
+        btn_close.setStyleSheet(
+            "QPushButton{border:1px solid #bdc3c7;border-radius:4px;"
+            "font-size:12px;padding:4px 14px;}"
+            "QPushButton:hover{background:#ecf0f1;}"
+        )
+        btn_row.addWidget(btn_clear)
+        btn_row.addStretch()
+        btn_row.addWidget(btn_close)
+        lay.addLayout(btn_row)
+
+        def _on_item_click(it):
+            v = it.data(_Qt.ItemDataRole.UserRole)
+            dlg.accept()
+            self.searchInput.setText(v)
+            self._on_search_clicked()
+
+        def _on_clear():
+            self._cfg.clear_search_history()
+            lst.clear()
+
+        lst.itemClicked.connect(_on_item_click)
+        btn_clear.clicked.connect(_on_clear)
+        btn_close.clicked.connect(dlg.reject)
+        dlg.exec()
+
+    # ─────────────────────────────────────────────────────────────────
+
     def _on_mode_kw(self):
         self._search_mode = "keyword"
         self._btnKw.setChecked(True)
@@ -852,11 +1040,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         if self._search_mode == "keyword":
             self._current_keyword = user_input
             self._current_page = 1
+            self._cfg.add_search_history(user_input)   # 保存搜索历史
             self.log_action(f"开始搜索关键词「{user_input}」")
             self._do_keyword_search(user_input, page=1)
         else:
             url = self._parse_to_url(user_input)
             if url:
+                self._cfg.add_search_history(user_input)   # URL 模式也保存历史
                 self.log_action(f"正在解析视频信息：{user_input}")
                 self._do_url_format_fetch(url)
 
@@ -919,6 +1109,20 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         for idx, video in enumerate(videos):
             card = VideoCard(video)
             card.clicked.connect(self._on_card_clicked)
+            card.play_requested.connect(self._on_card_play_requested)
+            card.save_requested.connect(self._on_card_save_requested)
+            # 预先查询数据库，标注已收藏状态
+            try:
+                page_url = (
+                    video.get("page_url") or video.get("url") or
+                    (f"https://www.bilibili.com/video/{video['bvid']}"
+                     if video.get("bvid") else "")
+                )
+                if page_url and self.facade.db_manager.get_online_media_by_url(page_url):
+                    card.btnSave.setEnabled(False)
+                    card.btnSave.setText("✓ 已收藏")
+            except Exception:
+                pass
             self._card_widgets.append(card)
             row = idx // self._cols
             col = idx % self._cols
@@ -1360,6 +1564,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._playlist_widget.play_next_requested.connect(
             lambda m: self._insert_play_next(m)
         )
+        # 信号：在线媒体播放（歌单中的在线条目双击/右键播放）
+        self._playlist_widget.play_online_requested.connect(
+            self._on_card_play_requested
+        )
         # 信号：单击曲目→右侧详情栏
         self._playlist_widget.item_selected.connect(self._on_library_item_selected)
         lay.addWidget(self._playlist_widget)
@@ -1742,6 +1950,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def _init_right_sidebar(self):
         """初始化右侧资源详情栏：重新定义按钮用途并禁用"""
         self._sidebar_media: dict = {}
+        self._sidebar_is_online: bool = False   # True = 当前展示在线媒体元数据
         self._sidebar_cover_mgr = None
         self._sidebar_cover_reply = None
 
@@ -1792,6 +2001,16 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         import re
         from PyQt6.QtGui import QPixmap
         self._sidebar_media = media
+        self._sidebar_is_online = False
+
+        # 确保标签标题恢复为本地模式
+        self.labelFileSizeTitle.setText("大小:")
+        self.labelFormatTitle.setText("格式:")
+        self.labelDownloadTimeTitle.setText("下载时间:")
+        self.btnOpenFolder.setText("📁  打开文件夹")
+        self.btnRename.setText("▶  播放")
+        self.btnAddTag.setText("🖥  默认应用打开")
+
         path = media.get("file_path", "")
         exists = bool(path) and os.path.exists(path)
 
@@ -1856,16 +2075,152 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.btnRename.setEnabled(exists)
         self.btnAddTag.setEnabled(bool(src_url))
 
+    def _on_online_library_item_selected(self, row: dict):
+        """在线媒体库选中行时，更新右侧资源详情栏（在线模式）"""
+        from PyQt6.QtGui import QPixmap
+        self._sidebar_media = row
+        self._sidebar_is_online = True
+
+        # 动态调整标签标题适配在线字段
+        self.labelFileSizeTitle.setText("播放量:")
+        self.labelFormatTitle.setText("平台:")
+        self.labelDownloadTimeTitle.setText("收藏时间:")
+
+        # BV号
+        bvid = row.get("bvid") or "--"
+        self.labelBVValue.setText(bvid)
+        self.labelBVValue.setToolTip(row.get("page_url", "") or "")
+
+        # UP主/作者
+        self.labelUploaderValue.setText(row.get("author") or "--")
+
+        # 时长
+        dur = row.get("duration", 0) or 0
+        try:
+            dur = int(dur)
+        except (TypeError, ValueError):
+            dur = 0
+        if dur:
+            mn, s = divmod(dur, 60)
+            h, mn = divmod(mn, 60)
+            dur_str = f"{h}:{mn:02d}:{s:02d}" if h else f"{mn}:{s:02d}"
+        else:
+            dur_str = "--:--"
+        self.labelDurationValue.setText(dur_str)
+
+        # 播放量（优先 view_count，其次搜索结果的 play 字段）
+        vc = row.get("view_count") or row.get("play") or 0
+        try:
+            vc = int(vc)
+            if vc >= 10_000:
+                vc_str = f"{vc / 10_000:.1f} 万"
+            else:
+                vc_str = str(vc)
+        except (TypeError, ValueError):
+            vc_str = "--"
+        self.labelFileSizeValue.setText(vc_str)
+
+        # 平台
+        self.labelFormatValue.setText(row.get("platform") or "bilibili")
+
+        # 收藏时间
+        added = str(row.get("added_at") or "")
+        if added == "__UNSAVED__":
+            added_display = "未收藏"
+        elif not added:
+            added_display = "--"
+        elif "T" in added:
+            added_display = added[:16].replace("T", " ")
+        else:
+            added_display = added[:10] or "--"
+        self.labelDownloadTimeValue.setText(added_display)
+
+        # 封面图（优先 thumbnail_url，其次 pic，最后尝试从 bvid 构造 API 封面）
+        thumb = row.get("thumbnail_url") or row.get("pic") or ""
+        if not thumb and row.get("bvid") and str(row.get("bvid", "")).startswith("BV"):
+            # 从 Bilibili API 获取封面
+            thumb = f"https://api.bilibili.com/x/web-interface/view?bvid={row['bvid']}"
+            self._load_sidebar_cover_from_bvid(str(row["bvid"]))
+        elif thumb:
+            self._load_sidebar_cover(thumb)
+        else:
+            self.labelCoverImage.setText("🌐")
+            self.labelCoverImage.setPixmap(QPixmap())
+
+        # 按钮适配：打开网页 / 在线播放 / 加入下一首
+        page_url = row.get("page_url", "") or ""
+        self.btnOpenFolder.setText("🔗  打开网页")
+        self.btnRename.setText("▶  在线播放")
+        self.btnAddTag.setText("⏭  加入下一首")
+        self.btnOpenFolder.setEnabled(bool(page_url))
+        self.btnRename.setEnabled(True)
+        self.btnAddTag.setEnabled(True)
+
     def _load_sidebar_cover(self, url: str):
         """异步加载封面图到右侧栏"""
         try:
             from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest
             from PyQt6.QtCore import QUrl
+            from PyQt6.QtNetwork import QNetworkRequest as _NR
             self._sidebar_cover_mgr = QNetworkAccessManager(self)
             req = QNetworkRequest(QUrl(url))
+            req.setRawHeader(b"Referer", b"https://www.bilibili.com/")
+            req.setRawHeader(b"User-Agent", b"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             reply = self._sidebar_cover_mgr.get(req)
             self._sidebar_cover_reply = reply
             reply.finished.connect(self._on_sidebar_cover_loaded)
+        except Exception:
+            pass
+
+    def _load_sidebar_cover_from_bvid(self, bvid: str):
+        """通过 Bilibili API 异步获取视频封面并加载到右侧栏"""
+        try:
+            from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest
+            from PyQt6.QtCore import QUrl
+            self._sidebar_cover_mgr = QNetworkAccessManager(self)
+            api_url = f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}"
+            req = QNetworkRequest(QUrl(api_url))
+            req.setRawHeader(b"Referer", b"https://www.bilibili.com/")
+            req.setRawHeader(b"User-Agent", b"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            reply = self._sidebar_cover_mgr.get(req)
+            self._sidebar_cover_reply = reply
+            reply.finished.connect(self._on_sidebar_cover_from_api_loaded)
+        except Exception:
+            pass
+
+    def _on_sidebar_cover_from_api_loaded(self):
+        """从 Bilibili API JSON 中取封面 URL，再加载图片，同时回写数据库"""
+        try:
+            import json
+            data = bytes(self._sidebar_cover_reply.readAll()).decode('utf-8', errors='ignore')
+            obj = json.loads(data)
+            info = obj.get('data') or {}
+            pic = info.get('pic', '')
+            view_count = info.get('stat', {}).get('view', 0) or 0
+            if not pic:
+                return
+            # 回写数据库（更新 thumbnail_url 和 view_count，下次不再走 API）
+            if isinstance(getattr(self, '_sidebar_media', None), dict):
+                page_url = self._sidebar_media.get('page_url', '')
+                if page_url:
+                    try:
+                        self.facade.db.cursor.execute(
+                            'UPDATE online_media SET thumbnail_url=?, view_count=? WHERE page_url=?',
+                            (pic, view_count, page_url)
+                        )
+                        self.facade.db.conn.commit()
+                        self._sidebar_media['thumbnail_url'] = pic
+                        self._sidebar_media['view_count'] = view_count
+                    except Exception:
+                        pass
+                # 立即刷新播放量显示
+                if view_count:
+                    try:
+                        vc_str = f"{view_count / 10_000:.1f} 万" if view_count >= 10_000 else str(view_count)
+                        self.labelFileSizeValue.setText(vc_str)
+                    except Exception:
+                        pass
+            self._load_sidebar_cover(pic)
         except Exception:
             pass
 
@@ -1891,14 +2246,23 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             pass
 
     def _sidebar_play(self):
-        """内部播放当前选中的媒体文件"""
+        """内部播放当前选中的媒体文件（本地）/ 在线播放（在线模式）"""
+        if self._sidebar_is_online:
+            self._play_from_online_library(self._sidebar_media)
+            return
         path = self._sidebar_media.get("file_path", "")
         title = self._sidebar_media.get("title", "")
         self.play_media(path, title)
 
     def _sidebar_open_folder(self):
-        """在资源管理器中定位到文件"""
+        """在资源管理器中定位文件（本地）/ 在浏览器中打开页面（在线模式）"""
         import subprocess as _sp
+        if self._sidebar_is_online:
+            import webbrowser
+            url = self._sidebar_media.get("page_url", "")
+            if url:
+                webbrowser.open(url)
+            return
         path = self._sidebar_media.get("file_path", "")
         if not path:
             return
@@ -1920,7 +2284,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             webbrowser.open(src)
 
     def _sidebar_play_external(self):
-        """用系统默认应用打开媒体文件"""
+        """用系统默认应用打开媒体文件（本地）/ 加入下一首在线播放（在线模式）"""
+        if self._sidebar_is_online:
+            self._enqueue_online_media_next(self._sidebar_media)
+            return
         path = self._sidebar_media.get("file_path", "")
         if not path or not os.path.exists(path):
             QMessageBox.warning(self, "无法打开", f"文件不存在:\n{path}")
@@ -2236,14 +2603,23 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     # ── 队列操作 ──────────────────────────────────────────────
 
+    def _play_playlist_item(self, m: dict):
+        """统一播放播放列表中的一个条目（本地文件或在线流均可）"""
+        if m.get("is_online"):
+            self._play_from_online_library(m)
+        else:
+            self.play_media(m.get("file_path", ""), m.get("title", ""))
+
     def _queue_play_at(self, idx: int):
         """直接播放队列中第 idx 首"""
         pl = getattr(self, '_playlist', [])
         if 0 <= idx < len(pl):
             self._playlist_idx = idx
             m = pl[idx]
-            self.play_media(m.get("file_path", ""), m.get("title", ""))
-            self._play_queue_widget.refresh(self._playlist, self._playlist_idx)
+            self._play_playlist_item(m)
+            if not m.get("is_online"):
+                # 在线曲目为异步播放，play_queue 在 play_online() 里统一刷新
+                self._play_queue_widget.refresh(self._playlist, self._playlist_idx)
 
     def _queue_delete_at(self, idx: int):
         """从播放队列删除第 idx 首"""
@@ -2314,13 +2690,39 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         self._player.setVideoOutput(self._np_video_widget)
 
+        # ── 用 PlayerProgressWidget 替换原始 playProgressSlider ──────
+        # 原始 playProgressSlider 保留在布局中但隐藏（保持 UI 文件兼容性）
+        self.playProgressSlider.setVisible(False)
+        self._progress_widget = PlayerProgressWidget(self)
+        # bottomPlayControlLayout 的第 0 项是 playProgressSlider（已隐藏），
+        # 将新进度控件插在 index 0（最顶部）
+        self.bottomPlayControlLayout.insertWidget(0, self._progress_widget)
+        # ────────────────────────────────────────────────────────────────
+
         # 播放器信号 → UI
         self._player.positionChanged.connect(self._on_player_position)
         self._player.durationChanged.connect(self._on_player_duration)
         self._player.playbackStateChanged.connect(self._on_player_state)
         self._player.mediaStatusChanged.connect(self._on_media_status)
+        self._player.bufferProgressChanged.connect(self._progress_widget.onBufferChanged)
+        # 将 mediaStatus 转换为 buffered_ok 布尔值传给进度控件
+        if _MULTIMEDIA_AVAILABLE:
+            def _fwd_media_status(s):
+                ok = s in (
+                    QMediaPlayer.MediaStatus.BufferedMedia,
+                    QMediaPlayer.MediaStatus.LoadedMedia,
+                )
+                if hasattr(self, '_progress_widget'):
+                    self._progress_widget.onMediaStatusChanged(ok)
+            self._player.mediaStatusChanged.connect(_fwd_media_status)
 
-        # UI 控件 → 播放器
+        # 进度控件 → 播放器
+        self._progress_widget.seek_requested.connect(self._player.setPosition)
+        self._progress_widget.value_changed.connect(
+            lambda v: self._player.setPosition(v) if self._progress_widget.bar.isSliderDown() else None
+        )
+
+        # UI 控件 → 播放器（保留原始 slider 的兼容连接，已隐藏不影响体验）
         self.playProgressSlider.setRange(0, 0)
         self.playProgressSlider.sliderMoved.connect(self._player.setPosition)
         self.volumeSlider.valueChanged.connect(
@@ -2522,6 +2924,16 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         # 保存上一首的播放记录
         self._flush_play_record()
 
+        # 切换到本地播放时停止在线代理，并清空在线流信息
+        self._current_online_info = {}
+        proxy = getattr(self, "_stream_proxy", None)
+        if proxy:
+            try:
+                proxy.stop()
+            except Exception:
+                pass
+            self._stream_proxy = None
+
         # 确定是否是视频文件
         ext = os.path.splitext(path)[1].lower().lstrip(".")
         is_video = ext in {"mp4", "mkv", "avi", "mov", "webm", "flv", "ts", "rmvb", "wmv"}
@@ -2530,6 +2942,11 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         from PyQt6.QtCore import QUrl
         self._player.setSource(QUrl.fromLocalFile(os.path.abspath(path)))
         self._player.play()
+
+        # 重置缓冲/速度统计（本地模式）
+        if hasattr(self, '_progress_widget'):
+            self._progress_widget.setOnlineMode(False)
+            self._progress_widget.resetStats()
 
         # 启动新曲播放时长追踪
         self._track_title = title or os.path.basename(path)
@@ -2607,13 +3024,429 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         if hasattr(self, '_play_queue_widget') and self._play_queue_widget.isVisible():
             self._play_queue_widget.refresh(self._playlist, self._playlist_idx)
 
+    # ══════════════════════════════════════════════════
+    # 在线流媒体播放（yt-dlp 提取 URL → QMediaPlayer）
+    # ══════════════════════════════════════════════════
+
+    def _on_card_play_requested(self, video_info: dict):
+        """VideoCard「在线播放」按钮点击 → 直接按设置中的音质启动在线播放，不弹框"""
+        title = video_info.get("title", "未知标题")
+        self.log_action(f"正在获取在线音频流：「{title}」")
+        self.labelNowPlaying.setText(
+            f"<span style='color:#f39c12;'>⏳ 加载中：{title}</span>"
+        )
+        self._update_play_pause_icon(False)
+        self._start_stream_load_timer(title)
+
+        # 构造页面 URL
+        page_url = (
+            video_info.get("page_url")
+            or video_info.get("url")
+            or (
+                f"https://www.bilibili.com/video/{video_info['bvid']}"
+                if video_info.get("bvid") else ""
+            )
+        )
+        if not page_url:
+            QMessageBox.warning(self, "无法播放", "视频 URL 为空")
+            self._reset_play_card_buttons(video_info)
+            return
+
+        from ..core.bilibili_account import get_cookie_file_path
+        # chosen_format=None → _build_ydl_opts() 自动读取 player.online_audio_quality 配置
+        worker = OnlineStreamWorker(
+            video_info,
+            cookies_file=get_cookie_file_path(),
+            chosen_format=None,
+        )
+        worker.stream_ready.connect(
+            lambda url, info, vi=video_info: self._on_stream_ready(url, info, vi)
+        )
+        worker.stream_failed.connect(
+            lambda err, vi=video_info: self._on_stream_failed(err, vi)
+        )
+        worker.finished.connect(lambda w=worker: self._cleanup_stream_worker(w))
+        self._online_stream_workers.append(worker)
+        worker.start()
+
+    def _on_card_save_requested(self, video_info: dict):
+        """VideoCard「♥ 收藏到在线库」按钮点击 → 手动保存到在线媒体库"""
+        # 找到发出信号的卡片（用于失败时恢复按钮状态）
+        sender_card = None
+        for c in getattr(self, '_card_widgets', []):
+            if c.video_info is video_info:
+                sender_card = c
+                break
+
+        page_url = (
+            video_info.get("page_url")
+            or video_info.get("url")
+            or (
+                f"https://www.bilibili.com/video/{video_info['bvid']}"
+                if video_info.get("bvid") else ""
+            )
+        )
+        if not page_url:
+            QMessageBox.warning(self, "收藏失败", "无法获取视频链接")
+            if sender_card:
+                sender_card.btnSave.setEnabled(True)
+                sender_card.btnSave.setText("♥ 收藏到在线库")
+            return
+        try:
+            self.facade.db_manager.add_online_media({
+                **video_info,
+                "page_url": page_url,
+            })
+            title = video_info.get("title", "")
+            self.log_action(f"已收藏到在线媒体库：「{title}」")
+            self.statusbar.showMessage(f"✓ 「{title[:20]}」已收藏到在线媒体库", 3000)
+            # 如果在线库页面已打开则刷新
+            if hasattr(self, '_online_library_widget') and self._online_library_widget:
+                self._online_library_widget.refresh()
+        except Exception as e:
+            QMessageBox.warning(self, "收藏失败", str(e))
+            if sender_card:
+                sender_card.btnSave.setEnabled(True)
+                sender_card.btnSave.setText("♥ 收藏到在线库")
+
+    def _on_format_chosen(self, chosen_format: dict, video_info: dict):
+        """用户在格式选择对话框确认 → 启动 OnlineStreamWorker"""
+        title = video_info.get("title", "未知标题")
+        fmt_desc = chosen_format.get("note") or chosen_format.get("resolution") or chosen_format.get("format_id", "")
+        self.log_action(f"开始在线播放「{title}」，格式：{fmt_desc}")
+        self.labelNowPlaying.setText(
+            f"<span style='color:#f39c12;'>⏳ 正在加载：{title}</span>"
+        )
+        self._update_play_pause_icon(False)
+        self._start_stream_load_timer(title)
+
+        from ..core.bilibili_account import get_cookie_file_path
+        worker = OnlineStreamWorker(
+            video_info,
+            cookies_file=get_cookie_file_path(),
+            chosen_format=chosen_format,
+        )
+        worker.stream_ready.connect(
+            lambda url, info, vi=video_info: self._on_stream_ready(url, info, vi)
+        )
+        worker.stream_failed.connect(
+            lambda err, vi=video_info: self._on_stream_failed(err, vi)
+        )
+        worker.finished.connect(lambda w=worker: self._cleanup_stream_worker(w))
+        self._online_stream_workers.append(worker)
+        worker.start()
+
+    def _on_stream_ready(self, stream_url: str, enriched_info: dict, orig_info: dict):
+        """Worker 成功提取流 URL → 更新右侧边栏元数据，再交给 play_online"""
+        self._stop_stream_load_timer()
+        self._reset_play_card_buttons(orig_info)
+
+        # ── 右侧边栏：用搜索卡片 + yt-dlp 丰富信息合并展示元数据 ──────
+        try:
+            sidebar_info = {**orig_info, **enriched_info}
+            # 规范化 duration → 整数秒
+            dur = sidebar_info.get('duration_sec') or sidebar_info.get('duration') or 0
+            if isinstance(dur, str):
+                try:
+                    parts = dur.split(':')
+                    if len(parts) == 2:
+                        dur = int(parts[0]) * 60 + int(parts[1])
+                    elif len(parts) == 3:
+                        dur = int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+                    else:
+                        dur = 0
+                except Exception:
+                    dur = 0
+            sidebar_info['duration'] = int(float(dur or 0))
+            # 规范化封面 URL（兼容 thumbnail / pic / thumbnail_url 三种字段名）
+            sidebar_info['thumbnail_url'] = (
+                sidebar_info.get('thumbnail_url')
+                or sidebar_info.get('thumbnail')
+                or sidebar_info.get('pic')
+                or ''
+            )
+            # 规范化作者（兼容 author / uploader）
+            sidebar_info['author'] = (
+                sidebar_info.get('author') or sidebar_info.get('uploader') or ''
+            )
+            # 补全 page_url
+            if not sidebar_info.get('page_url'):
+                bvid = sidebar_info.get('bvid', '')
+                sidebar_info['page_url'] = (
+                    f"https://www.bilibili.com/video/{bvid}" if bvid else ''
+                )
+            sidebar_info.setdefault('platform', 'bilibili')
+            sidebar_info.setdefault('added_at', '__UNSAVED__')
+            self._on_online_library_item_selected(sidebar_info)
+        except Exception:
+            pass
+
+        # 保存当前在线流信息，用于流地址过期后重提取
+        self._current_online_info = {**orig_info, **enriched_info}
+        self.play_online(stream_url, enriched_info)
+
+    def _on_stream_failed(self, error_msg: str, orig_info: dict):
+        """Worker 提取失败 → 恢复 UI 状态并弹出错误提示"""
+        self._stop_stream_load_timer()
+        self._reset_play_card_buttons(orig_info)
+        title = orig_info.get("title", "未知")
+        self.log_action(f"在线播放失败：「{title}」— {error_msg}", "error")
+        self.labelNowPlaying.setText(
+            "<span style='color:#e74c3c;'>▶ 在线播放失败，请重试</span>"
+        )
+        short = error_msg[:120] + "…" if len(error_msg) > 120 else error_msg
+        QMessageBox.warning(self, "在线播放失败", f"无法获取流媒体地址：\n{short}")
+
+    def _reset_play_card_buttons(self, video_info: dict):
+        """找到与 video_info 对应的 VideoCard 并还原播放按钮状态"""
+        bvid = video_info.get("bvid", "")
+        url_key = video_info.get("url", "")
+        for card in getattr(self, "_card_widgets", []):
+            vi = card.video_info
+            if (bvid and vi.get("bvid") == bvid) or (url_key and vi.get("url") == url_key):
+                card.reset_play_button()
+                break
+
+    def _cleanup_stream_worker(self, worker: "OnlineStreamWorker"):
+        """Worker 线程结束后从持有列表中移除，允许 GC"""
+        try:
+            self._online_stream_workers.remove(worker)
+        except ValueError:
+            pass
+
+    def _start_stream_load_timer(self, title: str):
+        """启动流提取进度计时器，每秒更新状态栏显示已等待秒数"""
+        self._stream_load_start = time.time()
+        self._stream_load_title = title
+        if not hasattr(self, '_stream_load_timer'):
+            self._stream_load_timer = QTimer(self)
+            self._stream_load_timer.timeout.connect(self._update_stream_load_label)
+        self._stream_load_timer.start(1000)
+
+    def _stop_stream_load_timer(self):
+        """停止流提取计时器"""
+        timer = getattr(self, '_stream_load_timer', None)
+        if timer and timer.isActive():
+            timer.stop()
+
+    def _update_stream_load_label(self):
+        """计时器 tick：更新状态栏显示已等待时间"""
+        elapsed = int(time.time() - getattr(self, '_stream_load_start', time.time()))
+        title = getattr(self, '_stream_load_title', '未知')
+        self.statusbar.showMessage(
+            f"⏳ 正在提取在线流媒体地址…已等待 {elapsed}s（「{title[:20]}」）"
+        )
+
+    def _handle_expired_stream(self):
+        """在线流地址失效（InvalidMedia）→ 提示用户是否重新提取"""
+        info = getattr(self, '_current_online_info', {})
+        if not info:
+            return
+        title = info.get('title', '未知')
+        reply = QMessageBox.question(
+            self, "流媒体地址失效",
+            f"「{title}」的在线播放地址已失效\n（通常因暂停时间过长导致 CDN 链接超时）。\n\n是否重新提取并继续播放？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._current_online_info = {}
+            self._on_card_play_requested(info)
+
+    def play_online(self, stream_url: str, video_info: dict):
+        """将 yt-dlp 提取的流 URL 设置到 QMediaPlayer 并开始播放"""
+        if not _MULTIMEDIA_AVAILABLE:
+            QMessageBox.warning(self, "不支持", "当前环境未安装 PyQt6.QtMultimedia，无法播放")
+            return
+
+        # 保存上一首的播放记录
+        self._flush_play_record()
+
+        # ── Bilibili CDN 代理：注入 Referer 等必要请求头避免 403 ──────
+        from PyQt6.QtCore import QUrl as _QUrl
+        play_url = stream_url
+        try:
+            from ..services.bilibili_proxy import BilibiliStreamProxy
+            http_headers = video_info.get("http_headers") or {}
+            _needs_proxy = (
+                "bilibili.com" in stream_url
+                or "bilivideo.com" in stream_url
+                or bool(http_headers)
+            )
+            if _needs_proxy:
+                # 停止旧代理（如有）
+                old_proxy = getattr(self, "_stream_proxy", None)
+                if old_proxy:
+                    try:
+                        old_proxy.stop()
+                    except Exception:
+                        pass
+                proxy = BilibiliStreamProxy(stream_url, http_headers)
+                play_url = proxy.start()
+                self._stream_proxy = proxy
+            else:
+                self._stream_proxy = None
+        except Exception:
+            self._stream_proxy = None
+
+        # 设置流 URL（本地代理或原始 URL），重新绑定音频输出以防 Qt6 断链
+        self._player.setSource(_QUrl(play_url))
+        self._player.setAudioOutput(self._audio_out)   # Qt6 setSource 后需重新绑定
+        self._player.play()
+
+        # 激活在线模式：传入码率，启动下载速度采样
+        if hasattr(self, '_progress_widget'):
+            bitrate_kbps = float(
+                video_info.get("bitrate_kbps") or video_info.get("abr") or video_info.get("tbr") or 0
+            )
+            dur_ms = int((video_info.get("duration_sec") or video_info.get("duration") or 0) * 1000)
+            self._progress_widget.resetStats()
+            self._progress_widget.setOnlineMode(True, bitrate_kbps)
+            if dur_ms > 0:
+                self._progress_widget.onPositionChanged(0, dur_ms)
+
+        # 初始化播放追踪
+        title = video_info.get("title", "在线媒体")
+        self._track_title = title
+        self._track_media_id = None
+        self._track_accumulated = 0.0
+        self._track_start_time = time.time()
+
+        # 更新底部播控条标题
+        self.labelNowPlaying.setText(
+            f"<span style='font-weight:600; color:#ffffff;'>{title}</span>"
+            f"<span style='color:#95a5a6; font-size:10px;'> [在线]</span>"
+        )
+        self._update_play_pause_icon(True)
+
+        # 更新「正在播放」页
+        if hasattr(self, "_np_title_label"):
+            self._np_title_label.setText(title)
+        if hasattr(self, "_np_artist_label"):
+            author = video_info.get("author") or video_info.get("uploader", "")
+            self._np_artist_label.setText(author)
+        if hasattr(self, "_np_meta_label"):
+            dur = video_info.get("duration_sec") or video_info.get("duration", 0)
+            meta_parts = []
+            try:
+                if isinstance(dur, str):
+                    parts = dur.split(":")
+                    if len(parts) == 2:
+                        dur = int(parts[0]) * 60 + int(parts[1])
+                    elif len(parts) == 3:
+                        dur = int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+                    else:
+                        dur = 0
+                if dur:
+                    s = int(dur); m2, s2 = divmod(s, 60); h2, m2 = divmod(m2, 60)
+                    meta_parts.append(f"{h2}:{m2:02d}:{s2:02d}" if h2 else f"{m2}:{s2:02d}")
+            except Exception:
+                pass
+            meta_parts.append("在线流媒体")
+            self._np_meta_label.setText("  |  ".join(meta_parts))
+        has_video = video_info.get("has_video", False)
+        if hasattr(self, "_np_media_stack"):
+            # 有视频轨 → 显示视频窗口(index 0)；纯音频 → 显示封面(index 1)
+            self._np_media_stack.setCurrentIndex(0 if has_video else 1)
+
+        # 纯音频时异步加载封面；有视频时视频窗口自动渲染
+        if not has_video:
+            thumb = video_info.get("thumbnail") or video_info.get("pic", "")
+            if thumb:
+                self._load_online_cover_async(thumb)
+            else:
+                if hasattr(self, "_np_cover_label"):
+                    self._np_cover_label.setText("🎵")
+                    self._np_cover_label.setPixmap(
+                        type("_null", (), {"isNull": lambda s: True})()  # 哑元
+                    )
+
+        self.log_action(f"在线播放：「{title}」")
+        self._switch_to_now_playing()
+
+        # ── 将在线条目注册进统一播放队列 ──────────────────────────────
+        _page_url = (
+            video_info.get("page_url") or video_info.get("url") or
+            (f"https://www.bilibili.com/video/{video_info['bvid']}"
+             if video_info.get("bvid") else "")
+        )
+        _online_entry = {
+            "title":         title,
+            "artist":        video_info.get("author") or video_info.get("uploader") or "",
+            "duration":      video_info.get("duration_sec") or video_info.get("duration") or 0,
+            "is_online":     True,
+            "page_url":      _page_url,
+            "bvid":          video_info.get("bvid", ""),
+            "thumbnail_url": (
+                video_info.get("thumbnail_url") or
+                video_info.get("thumbnail") or
+                video_info.get("pic") or ""
+            ),
+            "description":   video_info.get("description", ""),
+            "platform":      video_info.get("platform", "bilibili"),
+            "added_at":      video_info.get("added_at", ""),
+        }
+        pl = getattr(self, '_playlist', [])
+        cur = getattr(self, '_playlist_idx', -1)
+        # 若当前位置已是这首在线曲目（EndOfMedia 自动推进时），不重复插入
+        _already_here = (
+            0 <= cur < len(pl) and
+            pl[cur].get("is_online") and
+            pl[cur].get("page_url") == _page_url
+        )
+        if not _already_here:
+            insert_at = cur + 1
+            pl.insert(insert_at, _online_entry)
+            self._playlist_idx = insert_at
+        if hasattr(self, '_play_queue_widget') and self._play_queue_widget.isVisible():
+            self._play_queue_widget.refresh(pl, self._playlist_idx)
+
+    def _load_online_cover_async(self, url: str):
+        """后台加载封面图并展示到「正在播放」封面区"""
+        from ..ui.widgets.video_card import ThumbnailLoader
+        loader = ThumbnailLoader(url)
+
+        def _on_loaded(data: bytes):
+            from PyQt6.QtGui import QPixmap
+            pix = QPixmap()
+            pix.loadFromData(data)
+            if not pix.isNull() and hasattr(self, "_np_cover_label"):
+                w = self._np_cover_label.width() or 300
+                h = self._np_cover_label.height() or 300
+                scaled = pix.scaled(
+                    w, h,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                self._np_cover_label.setPixmap(scaled)
+                self._np_cover_label.setText("")
+
+        def _on_failed():
+            if hasattr(self, "_np_cover_label"):
+                self._np_cover_label.setText("🎵")
+
+        loader.loaded.connect(_on_loaded)
+        loader.failed.connect(_on_failed)
+        # 持有引用，防止线程被 GC
+        self._online_cover_loader = loader
+        loader.start()
+
     def _on_player_position(self, pos: int):
         if not self.playProgressSlider.isSliderDown():
             self.playProgressSlider.setValue(pos)
+        # 同步更新缓冲进度条
+        if hasattr(self, '_progress_widget') and not self._progress_widget.bar.isSliderDown():
+            self._progress_widget.setValue(pos)
+            self._progress_widget.onPositionChanged(pos, getattr(self, '_total_duration_ms', 0))
         self._update_time_display(pos)
 
     def _on_player_duration(self, dur: int):
         self.playProgressSlider.setRange(0, dur if dur > 0 else 0)
+        if hasattr(self, '_progress_widget'):
+            self._progress_widget.setRange(0, dur if dur > 0 else 0)
+            self._progress_widget.onPositionChanged(
+                self._player.position() if hasattr(self, '_player') else 0,
+                dur if dur > 0 else 0,
+            )
         self._total_duration_ms = dur
         self._update_time_display(
             self._player.position() if hasattr(self, '_player') else 0
@@ -2653,9 +3486,15 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 self._track_start_time = 0.0
 
     def _on_media_status(self, status):
-        if _MULTIMEDIA_AVAILABLE and status == QMediaPlayer.MediaStatus.EndOfMedia:
+        if not _MULTIMEDIA_AVAILABLE:
+            return
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
             self._flush_play_record()    # 曲目自然播完 → 落库
             self._play_next_by_mode()
+        elif status == QMediaPlayer.MediaStatus.InvalidMedia:
+            # 流地址失效（最常见于在线流 CDN 链接超时）
+            if getattr(self, '_current_online_info', {}):
+                self._handle_expired_stream()
 
     def _play_next_by_mode(self):
         """根据当前播放模式决定下一首行为（由 EndOfMedia 触发）"""
@@ -2671,7 +3510,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             # 单曲循环：重新播放当前曲目
             if 0 <= idx < len(pl):
                 m = pl[idx]
-                if hasattr(self, '_player'):
+                if m.get("is_online"):
+                    # 在线流需重新提取 URL，直接重播
+                    self._play_playlist_item(m)
+                elif hasattr(self, '_player'):
                     self._player.setPosition(0)
                     self._player.play()
             return
@@ -2685,22 +3527,19 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             else:
                 new_idx = 0
             self._playlist_idx = new_idx
-            m = pl[new_idx]
-            self.play_media(m.get("file_path", ""), m.get("title", ""))
+            self._play_playlist_item(pl[new_idx])
 
         elif mode == 'sequential':
             # 顺序播放：到最后一首停止
             if idx < len(pl) - 1:
                 self._playlist_idx = idx + 1
-                m = pl[self._playlist_idx]
-                self.play_media(m.get("file_path", ""), m.get("title", ""))
+                self._play_playlist_item(pl[self._playlist_idx])
             # else: 已是最后一首，停止
 
         else:  # loop（列表循环）
             next_idx = (idx + 1) % len(pl)
             self._playlist_idx = next_idx
-            m = pl[next_idx]
-            self.play_media(m.get("file_path", ""), m.get("title", ""))
+            self._play_playlist_item(pl[next_idx])
 
         # 刷新队列面板
         if hasattr(self, '_play_queue_widget') and self._play_queue_widget.isVisible():
@@ -2740,9 +3579,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         else:
             self._playlist_idx = idx - 1
         m = pl[self._playlist_idx]
-        self.play_media(m.get("file_path", ""), m.get("title", ""))
-        if hasattr(self, '_play_queue_widget') and self._play_queue_widget.isVisible():
-            self._play_queue_widget.refresh(self._playlist, self._playlist_idx)
+        self._play_playlist_item(m)
+        if not m.get("is_online"):
+            if hasattr(self, '_play_queue_widget') and self._play_queue_widget.isVisible():
+                self._play_queue_widget.refresh(self._playlist, self._playlist_idx)
 
     def _play_next(self):
         """下一首（手动点击，列表循环时可绕回首位，随机模式随机跳转）"""
@@ -2772,7 +3612,220 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 return
             self._playlist_idx = idx + 1
         m = pl[self._playlist_idx]
-        self.play_media(m.get("file_path", ""), m.get("title", ""))
+        self._play_playlist_item(m)
+        if not m.get("is_online"):
+            if hasattr(self, '_play_queue_widget') and self._play_queue_widget.isVisible():
+                self._play_queue_widget.refresh(self._playlist, self._playlist_idx)
+
+    # ══════════════════════════════════════════════════
+    # 在线媒体库 页面
+    # ══════════════════════════════════════════════════
+
+    def _rebuild_online_library_page(self):
+        """在 contentStackedWidget 中新建在线媒体库页面"""
+        from PyQt6.QtWidgets import QVBoxLayout as _VBox
+        page = QWidget()
+        page.setStyleSheet("background: #f5f7fa;")
+        lay = _VBox(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self._online_library_widget = OnlineLibraryWidget(
+            self.facade.db_manager, parent=page
+        )
+        self._online_library_widget.play_requested.connect(
+            self._play_from_online_library
+        )
+        self._online_library_widget.play_next_requested.connect(
+            self._enqueue_online_media_next
+        )
+        self._online_library_widget.add_to_playlist.connect(
+            self._add_online_media_to_playlist
+        )
+        self._online_library_widget.item_selected.connect(
+            self._on_online_library_item_selected
+        )
+        lay.addWidget(self._online_library_widget)
+
+        self.contentStackedWidget.addWidget(page)
+        self._online_library_page_index = self.contentStackedWidget.indexOf(page)
+
+    def _init_online_library_nav_btn(self):
+        """在左侧导航栏「我的歌单」之后插入「在线媒体库」按钮"""
+        from PyQt6.QtWidgets import QFrame
+        nav_style = self.btnLocalLibrary.styleSheet()
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setFixedHeight(1)
+        sep.setStyleSheet("background: #4a6278; border: none; margin: 0 10px;")
+
+        if hasattr(self, '_btn_playlist_nav'):
+            pl_idx = self.leftSidebarLayout.indexOf(self._btn_playlist_nav)
+            insert_pos = pl_idx + 1 if pl_idx >= 0 else -1
+        else:
+            ds_idx = self.leftSidebarLayout.indexOf(self.btnDataStatistics)
+            insert_pos = ds_idx + 1 if ds_idx >= 0 else -1
+
+        if insert_pos >= 0:
+            self.leftSidebarLayout.insertWidget(insert_pos, sep)
+            insert_pos += 1
+        else:
+            self.leftSidebarLayout.addWidget(sep)
+
+        self._btn_online_library_nav = QPushButton("🌐  在线媒体库")
+        self._btn_online_library_nav.setCheckable(True)
+        self._btn_online_library_nav.setStyleSheet(nav_style)
+        self._btn_online_library_nav.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_online_library_nav.clicked.connect(self._switch_to_online_library)
+
+        if insert_pos >= 0:
+            self.leftSidebarLayout.insertWidget(insert_pos, self._btn_online_library_nav)
+        else:
+            self.leftSidebarLayout.addWidget(self._btn_online_library_nav)
+
+    def _switch_to_online_library(self):
+        idx = getattr(self, '_online_library_page_index', -1)
+        if idx < 0:
+            return
+        self.contentStackedWidget.setCurrentIndex(idx)
+        self._set_search_bar_visible(False)
+        for btn in [self.btnOnlineSearch, self.btnLocalLibrary,
+                    self.btnDownloadManager, self.btnDataStatistics]:
+            btn.setChecked(False)
+        for attr in ('_btn_playlist_nav', '_btn_now_playing_nav', 'btnSettings'):
+            btn_w = getattr(self, attr, None)
+            if btn_w:
+                btn_w.setChecked(False)
+        self._btn_online_library_nav.setChecked(True)
+        if hasattr(self, '_online_library_widget') and self._online_library_widget:
+            self._online_library_widget.refresh()
+        self.log_action("切换到《在线媒体库》")
+
+    def _play_from_online_library(self, row: dict):
+        """从在线媒体库播放一条记录（复用搜索结果的格式选择流程）"""
+        video_info = {
+            "title":       row.get("title", "-"),
+            "author":      row.get("author", "-"),
+            "bvid":        row.get("bvid", ""),
+            "url":         row.get("page_url", ""),
+            "page_url":    row.get("page_url", ""),
+            "thumbnail":   row.get("thumbnail_url", ""),
+            "duration":    row.get("duration", 0),
+            "platform":    row.get("platform", "bilibili"),
+            "description": row.get("description", ""),
+            "added_at":    row.get("added_at", ""),   # 保留入库时间，避免侧边栏显示"未收藏"
+        }
+        self._on_card_play_requested(video_info)
+
+    def _enqueue_online_media_next(self, row: dict):
+        """将在线媒体库条目插入播放队列（当前曲目的下一首）"""
+        title = row.get("title", "未知")
+        entry = {
+            "title":         title,
+            "artist":        row.get("author") or row.get("artist") or "",
+            "duration":      row.get("duration") or 0,
+            "is_online":     True,
+            "page_url":      row.get("page_url", "") or row.get("url", ""),
+            "bvid":          row.get("bvid", ""),
+            "thumbnail_url": (
+                row.get("thumbnail_url") or row.get("thumbnail") or row.get("pic") or ""
+            ),
+            "description":   row.get("description", ""),
+            "platform":      row.get("platform", "bilibili"),
+            "added_at":      row.get("added_at", ""),
+        }
+        pl = getattr(self, '_playlist', [])
+        cur = getattr(self, '_playlist_idx', -1)
+        insert_at = cur + 1
+        pl.insert(insert_at, entry)
+        # 计算在队列中的显示位置（排除当前正在播放的条目）
+        pos = insert_at - cur
+        self.log_action(f"「{title}」已加入播放队列（下一首，位置 {pos}）")
+        self.statusbar.showMessage(f"✓ 「{title[:20]}」已加入下一首播放队列", 3000)
         if hasattr(self, '_play_queue_widget') and self._play_queue_widget.isVisible():
-            self._play_queue_widget.refresh(self._playlist, self._playlist_idx)
+            self._play_queue_widget.refresh(pl, cur)
+
+    def _add_online_media_to_playlist(self, row: dict):
+        """将在线媒体条目加入本地歌单"""
+        if not hasattr(self, '_playlist_widget'):
+            QMessageBox.warning(self, "提示", "歌单功能尚未初始化，请先切换到「我的歌单」页面。")
+            return
+        playlists = self._playlist_widget.get_playlists_for_menu()
+        if not playlists:
+            QMessageBox.information(
+                self, "没有歌单",
+                "当前没有歌单，请先在「我的歌单」页面点击「+ 新建歌单」，再加入在线媒体。"
+            )
+            return
+
+        # ── 弹出歌单选择对话框 ──────────────────────────────────────────
+        from PyQt6.QtWidgets import QDialog, QListWidget, QListWidgetItem, QDialogButtonBox, QVBoxLayout as _VBox, QLabel as _Lbl
+        dlg = QDialog(self)
+        dlg.setWindowTitle("选择歌单")
+        dlg.resize(340, 280)
+        vlay = _VBox(dlg)
+        hint = _Lbl(f"将「{row.get('title', '')[:30]}」加入哪个歌单？")
+        hint.setStyleSheet("font-size: 12px; margin-bottom: 6px;")
+        vlay.addWidget(hint)
+        lw = QListWidget()
+        lw.setStyleSheet(
+            "QListWidget::item { padding: 8px 12px; }"
+            "QListWidget::item:selected { background: #d5e8f7; }"
+        )
+        for pid, pname in playlists:
+            item = QListWidgetItem(f"🎵  {pname}")
+            item.setData(Qt.ItemDataRole.UserRole, pid)
+            lw.addItem(item)
+        lw.setCurrentRow(0)
+        vlay.addWidget(lw)
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText("加入歌单")
+        btns.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        vlay.addWidget(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        sel = lw.currentItem()
+        if not sel:
+            return
+        playlist_id = sel.data(Qt.ItemDataRole.UserRole)
+        playlist_name = sel.text().lstrip("🎵").strip()
+
+        # ── 先确保在线媒体已保存到在线库，以获取 online_media_id ─────
+        title = row.get("title", "未知")
+        page_url = row.get("page_url", "") or row.get("url", "")
+        if not page_url:
+            QMessageBox.warning(self, "加入歌单失败", "无法获取视频链接")
+            return
+        try:
+            self.facade.db_manager.add_online_media({**row, "page_url": page_url})
+            record = self.facade.db_manager.get_online_media_by_url(page_url)
+            if not record:
+                raise ValueError("保存在线媒体失败")
+            online_id = record["id"]
+            ok = self.facade.db_manager.add_online_to_playlist(playlist_id, online_id)
+            if ok:
+                self.log_action(f"「{title}」已加入歌单「{playlist_name}」")
+                self.statusbar.showMessage(
+                    f"✓ 已将「{title[:20]}」加入歌单「{playlist_name}」", 3000
+                )
+                # 若当前歌单页正在展示该歌单，刷新
+                if hasattr(self, '_playlist_widget'):
+                    self._playlist_widget.add_online_media_to_playlist_silent(
+                        playlist_id
+                    )
+            else:
+                self.statusbar.showMessage(
+                    f"「{title[:20]}」已在歌单「{playlist_name}」中", 3000
+                )
+            # 同时刷新在线库
+            if hasattr(self, '_online_library_widget') and self._online_library_widget:
+                self._online_library_widget.refresh()
+        except Exception as e:
+            QMessageBox.warning(self, "加入歌单失败", str(e))
 

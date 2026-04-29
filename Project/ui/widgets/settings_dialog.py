@@ -306,6 +306,21 @@ class _PlayerPage:
         self.autoPlay.setStyleSheet(_CHECK_STYLE)
         lay.addWidget(_Row("自动播放", self.autoPlay))
 
+        # 在线播放音质
+        self.onlineAudioQuality = QComboBox()
+        self.onlineAudioQuality.setStyleSheet(_COMBO_STYLE)
+        self.onlineAudioQuality.setFixedWidth(210)
+        for label, data in [
+            ("最高音质（推荐）", "best"),
+            ("高音质（≈320kbps）", "high"),
+            ("中等音质（≈192kbps）", "medium"),
+            ("低音质（节省流量）", "low"),
+        ]:
+            self.onlineAudioQuality.addItem(label, data)
+        lay.addWidget(_Row("在线播放音质", self.onlineAudioQuality,
+                           tip="在线播放音频时默认选取的音质档次，B站高清视频采用 DASH 分离流，实际最高可用音质取决于内容"
+                           ))
+
         lay.addStretch()
         return page
 
@@ -674,6 +689,8 @@ class SettingsDialog(QWidget):  # 嵌入式设置页（不再是弹窗）
         self._plPage.volumeSlider.setValue(vol)
         self._plPage._volLabel.setText(f"{vol}%")
         self._plPage.autoPlay.setChecked(c.get("player.auto_play", False))
+        _set_combo_by_data(self._plPage.onlineAudioQuality,
+                           c.get("player.online_audio_quality", "best"))
 
         # 网络
         self._nwPage.timeout.setValue(c.get("network.timeout", 30))
@@ -706,6 +723,8 @@ class SettingsDialog(QWidget):  # 嵌入式设置页（不再是弹窗）
         # 播放器
         c.set("player.default_volume", self._plPage.volumeSlider.value())
         c.set("player.auto_play", self._plPage.autoPlay.isChecked())
+        c.set("player.online_audio_quality",
+              self._plPage.onlineAudioQuality.currentData())
 
         # 网络
         c.set("network.timeout", self._nwPage.timeout.value())

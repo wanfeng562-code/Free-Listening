@@ -20,7 +20,16 @@ class ThumbnailLoader(QThread):
     def run(self):
         try:
             import requests
-            resp = requests.get(self.url, timeout=8)
+            # 携带 Referer 头防止 B站封面 CDN 返回 403
+            headers = {
+                "Referer": "https://www.bilibili.com/",
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0.0.0 Safari/537.36"
+                ),
+            }
+            resp = requests.get(self.url, headers=headers, timeout=8)
             resp.raise_for_status()
             self.loaded.emit(resp.content)
         except Exception:
@@ -30,11 +39,14 @@ class ThumbnailLoader(QThread):
 class VideoCard(QWidget):
     """
     视频搜索结果卡片
-    
+
     信号:
-        clicked(video_info: dict)  — 用户点击下载时触发
+        clicked(video_info: dict)       — 用户点击「选择下载」时触发
+        play_requested(video_info: dict) — 用户点击「在线播放」时触发
     """
     clicked = pyqtSignal(dict)
+    play_requested = pyqtSignal(dict)
+    save_requested = pyqtSignal(dict)   # 用户点击「♥ 收藏」时触发
 
     _CARD_W = 220
     _THUMB_H = 124
@@ -119,7 +131,29 @@ class VideoCard(QWidget):
             self.playLabel.setStyleSheet("font-size: 10px; color: #e74c3c;")
             text_layout.addWidget(self.playLabel)
 
-        # 下载按钮
+        # 按钮行：在线播放 + 选择下载
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(4)
+        btn_row.setContentsMargins(0, 0, 0, 0)
+
+        self.btnPlay = QPushButton("▶ 在线播放")
+        self.btnPlay.setFixedHeight(26)
+        self.btnPlay.setStyleSheet("""
+            QPushButton {
+                background: #27ae60;
+                color: white;
+                border: none;
+                border-radius: 4px;
+                font-size: 11px;
+                font-weight: bold;
+            }
+            QPushButton:hover { background: #229954; }
+            QPushButton:pressed { background: #1e8449; }
+            QPushButton:disabled { background: #7f8c8d; color: #bdc3c7; }
+        """)
+        self.btnPlay.clicked.connect(self._on_play_clicked)
+        btn_row.addWidget(self.btnPlay)
+
         self.btnDownload = QPushButton("选择下载")
         self.btnDownload.setFixedHeight(26)
         self.btnDownload.setStyleSheet("""
@@ -135,7 +169,30 @@ class VideoCard(QWidget):
             QPushButton:pressed { background: #1f6391; }
         """)
         self.btnDownload.clicked.connect(self._on_clicked)
-        text_layout.addWidget(self.btnDownload)
+        btn_row.addWidget(self.btnDownload)
+
+        text_layout.addLayout(btn_row)
+
+        # 收藏按鈕（独立一行，初始状态）
+        save_row = QHBoxLayout()
+        save_row.setContentsMargins(0, 0, 0, 0)
+        self.btnSave = QPushButton("♥ 收藏到在线库")
+        self.btnSave.setFixedHeight(22)
+        self.btnSave.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                color: #e67e22;
+                border: 1px solid #e67e22;
+                border-radius: 4px;
+                font-size: 10px;
+            }
+            QPushButton:hover { background: #fef9f0; color: #d35400; border-color: #d35400; }
+            QPushButton:pressed { background: #fdebd0; }
+            QPushButton:disabled { color: #27ae60; border-color: #27ae60; }
+        """)
+        self.btnSave.clicked.connect(self._on_save_clicked)
+        save_row.addWidget(self.btnSave)
+        text_layout.addLayout(save_row)
 
         outer.addWidget(text_w)
 
@@ -172,6 +229,21 @@ class VideoCard(QWidget):
     def _on_clicked(self):
         self.clicked.emit(self.video_info)
 
+    def _on_play_clicked(self):
+        """点击「在线播放」：禁用按钮防止重复点击，发出播放请求信号"""
+        self.btnPlay.setEnabled(False)
+        self.btnPlay.setText("加载中...")
+        self.play_requested.emit(self.video_info)
+
+    def reset_play_button(self):
+        """重置播放按钮状态（Worker 完成/失败后由外部调用）"""
+        self.btnPlay.setEnabled(True)
+        self.btnPlay.setText("▶ 在线播放")
+    def _on_save_clicked(self):
+        """点击「♥ 收藏」：禁用按鈕并发出信号"""
+        self.btnSave.setEnabled(False)
+        self.btnSave.setText("✓ 已收藏")
+        self.save_requested.emit(self.video_info)
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self._on_clicked()
