@@ -1,8 +1,39 @@
-/.idea
-/.vscode
-/bilibili_cookies.txt
-/bilibili_cookies_last.txt
-/metadata
-/musics
-/videos
-/__pycache__
+# ===== IDE / 编辑器 =====
+.idea/
+.vscode/
+
+# ===== Python 编译产物 =====
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.pyo
+
+# ===== 用户数据 / 隐私文件 =====
+# Bilibili Cookie（含登录凭证，绝不上传）
+bilibili_cookies*.txt
+
+# 用户个性化配置（含本机绝对路径）
+config/settings.json
+
+# 本地媒体库数据库（含本机路径数据）
+data/media_library.db
+
+# ===== 媒体资源文件 =====
+# 下载的媒体文件
+musics/
+videos/
+# JSON 旁挂元数据（从媒体文件自动生成）
+metadata/
+
+# ===== 构建产物 =====
+build/
+dist/
+*.spec.bak
+
+# 打包过程日志
+build-tools/打包日志.txt
+
+# ===== 系统文件 =====
+Thumbs.db
+.DS_Store
+desktop.ini
