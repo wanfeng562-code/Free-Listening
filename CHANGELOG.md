@@ -1007,25 +1007,25 @@ class JsonMetadataDecorator(AudioDecorator):
 
 ### 新增文件
 
-| 文件 | 职责 |
-|------|------|
-| `Project/services/bilibili_proxy.py` | 本地 HTTP 代理服务器，使用 `requests.Session` 连接池转发 CDN 流，修复 `-10054 WSAECONNRESET` 断连问题 |
-| `Project/services/online_stream_worker.py` | `OnlineStreamWorker(QThread)`：异步调用 yt-dlp 提取在线流 URL；支持格式自动选择与过期重试 |
-| `Project/ui/widgets/online_library_widget.py` | 在线媒体库页面 Widget：列表浏览、播放、下一首播放、收藏、加入歌单；条目单击触发右侧详情栏联动 |
-| `Project/ui/widgets/online_format_dialog.py` | 视频格式选择对话框：展示可用格式列表（分辨率/码率/编码），用户选择后发出信号 |
-| `Project/ui/widgets/buffered_progress_bar.py` | 带缓冲区段显示的进度条控件（播放进度 + 已缓冲范围同时渲染） |
+| 文件                                          | 职责                                                                                                  |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `Project/services/bilibili_proxy.py`          | 本地 HTTP 代理服务器，使用 `requests.Session` 连接池转发 CDN 流，修复 `-10054 WSAECONNRESET` 断连问题 |
+| `Project/services/online_stream_worker.py`    | `OnlineStreamWorker(QThread)`：异步调用 yt-dlp 提取在线流 URL；支持格式自动选择与过期重试             |
+| `Project/ui/widgets/online_library_widget.py` | 在线媒体库页面 Widget：列表浏览、播放、下一首播放、收藏、加入歌单；条目单击触发右侧详情栏联动         |
+| `Project/ui/widgets/online_format_dialog.py`  | 视频格式选择对话框：展示可用格式列表（分辨率/码率/编码），用户选择后发出信号                          |
+| `Project/ui/widgets/buffered_progress_bar.py` | 带缓冲区段显示的进度条控件（播放进度 + 已缓冲范围同时渲染）                                           |
 
 ---
 
 ### 变更：`Project/core/database.py`
 
-| 变更项 | 说明 |
-|--------|------|
-| **表迁移** | `_safe_alters` 新增 `("playlist_items", "online_media_id", "INTEGER DEFAULT 0")`，安全追加列 |
-| **`get_playlist_items()`** | 改为 `UNION ALL` 联合查询：`media_assets`（本地）与 `online_media`（在线）条目统一返回，在线条目携带 `is_online=1` 标志 |
-| **`add_online_to_playlist()`** | 新增方法：校验重复后将在线条目插入 `playlist_items`（`media_id=0`，`online_media_id=<id>`） |
-| **`remove_online_from_playlist()`** | 新增方法：按 `playlist_id + online_media_id` 删除条目 |
-| **`get_online_media_by_url()`** | 新增方法：按 `page_url` 查找在线媒体记录，供搜索结果标注"已收藏"状态使用 |
+| 变更项                              | 说明                                                                                                                    |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| **表迁移**                          | `_safe_alters` 新增 `("playlist_items", "online_media_id", "INTEGER DEFAULT 0")`，安全追加列                            |
+| **`get_playlist_items()`**          | 改为 `UNION ALL` 联合查询：`media_assets`（本地）与 `online_media`（在线）条目统一返回，在线条目携带 `is_online=1` 标志 |
+| **`add_online_to_playlist()`**      | 新增方法：校验重复后将在线条目插入 `playlist_items`（`media_id=0`，`online_media_id=<id>`）                             |
+| **`remove_online_from_playlist()`** | 新增方法：按 `playlist_id + online_media_id` 删除条目                                                                   |
+| **`get_online_media_by_url()`**     | 新增方法：按 `page_url` 查找在线媒体记录，供搜索结果标注"已收藏"状态使用                                                |
 
 ---
 
@@ -1037,16 +1037,16 @@ class JsonMetadataDecorator(AudioDecorator):
 
 ### 变更：`Project/ui/widgets/playlist_widget.py`
 
-| 变更项 | 说明 |
-|--------|------|
-| **新增信号** | `play_online_requested = pyqtSignal(dict)` |
-| **`_render_tracks()`** | 在线条目显示 `🌐` 前缀与蓝色文字，与本地条目视觉区分 |
-| **`_on_track_double_click()`** | 判断 `is_online` 标志，在线条目 emit `play_online_requested`，本地条目走原 `play_list_requested` |
-| **`_play_all()`** | 仅将本地条目组成列表发出；若全为在线条目则提示用户 |
-| **`_remove_selected_track()`** | 在线条目调用 `remove_online_from_playlist`，本地条目调用原 `remove_track` |
-| **`_track_context_menu()`** | 右键菜单中"播放"/"下一首"/"删除"均感知 `is_online` 标志 |
-| **`add_online_media_to_playlist_silent()`** | 新增方法：静默将在线条目加入当前歌单，若匹配则立即刷新列表 |
-| **`get_playlists_for_menu()`** | 新增方法：返回 `[(id, name), ...]` 供添加到歌单弹窗使用 |
+| 变更项                                      | 说明                                                                                             |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| **新增信号**                                | `play_online_requested = pyqtSignal(dict)`                                                       |
+| **`_render_tracks()`**                      | 在线条目显示 `🌐` 前缀与蓝色文字，与本地条目视觉区分                                              |
+| **`_on_track_double_click()`**              | 判断 `is_online` 标志，在线条目 emit `play_online_requested`，本地条目走原 `play_list_requested` |
+| **`_play_all()`**                           | 仅将本地条目组成列表发出；若全为在线条目则提示用户                                               |
+| **`_remove_selected_track()`**              | 在线条目调用 `remove_online_from_playlist`，本地条目调用原 `remove_track`                        |
+| **`_track_context_menu()`**                 | 右键菜单中"播放"/"下一首"/"删除"均感知 `is_online` 标志                                          |
+| **`add_online_media_to_playlist_silent()`** | 新增方法：静默将在线条目加入当前歌单，若匹配则立即刷新列表                                       |
+| **`get_playlists_for_menu()`**              | 新增方法：返回 `[(id, name), ...]` 供添加到歌单弹窗使用                                          |
 
 ---
 
@@ -1054,66 +1054,66 @@ class JsonMetadataDecorator(AudioDecorator):
 
 **在线播放队列统一化（核心架构变更）**
 
-| 变更项 | 说明 |
-|--------|------|
-| **统一播放列表** | 在线媒体以 `is_online=True` 插入 `self._playlist`，与本地媒体共享同一播放队列；废弃原 `_online_queue` 分离列表 |
-| **`_play_playlist_item(m)`** | 新增统一分发方法：`is_online` → `_play_from_online_library(m)`；本地 → `play_media(file_path, title)` |
-| **`_queue_play_at()`** | 改用 `_play_playlist_item(m)` 替代直接调用 `play_media` |
-| **`_play_next_by_mode()`** | shuffle / sequential / loop / single 所有分支均改用 `_play_playlist_item(m)` |
-| **`_play_next()`** | 改用 `_play_playlist_item(m)`，修复点击"下一首"时在线条目出现"文件不存在"错误 |
-| **`_play_previous()`** | 改用 `_play_playlist_item(m)`，修复点击"上一首"时在线条目出现"文件不存在"错误 |
-| **单曲循环在线处理** | `_play_next_by_mode()` 的 `single` 分支：在线条目改为重新调用 `_play_playlist_item` 提取新流 URL，而非直接 `setPosition(0)` |
+| 变更项                       | 说明                                                                                                                        |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **统一播放列表**             | 在线媒体以 `is_online=True` 插入 `self._playlist`，与本地媒体共享同一播放队列；废弃原 `_online_queue` 分离列表              |
+| **`_play_playlist_item(m)`** | 新增统一分发方法：`is_online` → `_play_from_online_library(m)`；本地 → `play_media(file_path, title)`                       |
+| **`_queue_play_at()`**       | 改用 `_play_playlist_item(m)` 替代直接调用 `play_media`                                                                     |
+| **`_play_next_by_mode()`**   | shuffle / sequential / loop / single 所有分支均改用 `_play_playlist_item(m)`                                                |
+| **`_play_next()`**           | 改用 `_play_playlist_item(m)`，修复点击"下一首"时在线条目出现"文件不存在"错误                                               |
+| **`_play_previous()`**       | 改用 `_play_playlist_item(m)`，修复点击"上一首"时在线条目出现"文件不存在"错误                                               |
+| **单曲循环在线处理**         | `_play_next_by_mode()` 的 `single` 分支：在线条目改为重新调用 `_play_playlist_item` 提取新流 URL，而非直接 `setPosition(0)` |
 
 **流加载与过期处理**
 
-| 方法 | 说明 |
-|------|------|
-| `_start_stream_load_timer(title)` | 启动 1s 滴答 QTimer，statusbar 显示"正在获取流…已等待 Xs" |
-| `_stop_stream_load_timer()` | 停止计时器，清除 statusbar 提示 |
-| `_update_stream_load_label()` | 每秒更新 statusbar 已等待秒数 |
-| `_handle_expired_stream()` | 流 URL 过期时弹出询问框，用户确认后重新调用 `_on_card_play_requested` 获取新 URL |
-| `_on_media_status()` | `InvalidMedia` 状态下若 `_current_online_info` 非空，自动调用 `_handle_expired_stream()` |
+| 方法                              | 说明                                                                                     |
+| --------------------------------- | ---------------------------------------------------------------------------------------- |
+| `_start_stream_load_timer(title)` | 启动 1s 滴答 QTimer，statusbar 显示"正在获取流…已等待 Xs"                                |
+| `_stop_stream_load_timer()`       | 停止计时器，清除 statusbar 提示                                                          |
+| `_update_stream_load_label()`     | 每秒更新 statusbar 已等待秒数                                                            |
+| `_handle_expired_stream()`        | 流 URL 过期时弹出询问框，用户确认后重新调用 `_on_card_play_requested` 获取新 URL         |
+| `_on_media_status()`              | `InvalidMedia` 状态下若 `_current_online_info` 非空，自动调用 `_handle_expired_stream()` |
 
 **其他改进**
 
-| 变更项 | 说明 |
-|--------|------|
-| `_on_search_results()` | 搜索结果卡片标注"✓ 已收藏"状态（禁用保存按钮，文字改为已收藏提示） |
-| `_on_card_save_requested()` | 保存后 statusbar 显示"✓ 已收藏到在线媒体库" |
-| `_add_online_media_to_playlist()` | 弹出歌单选择器（`QDialog + QListWidget`），选中后调用 `add_online_to_playlist`，同时静默刷新歌单控件 |
-| `_play_from_online_library()` | 传递 `added_at` 字段至 `video_info` dict，确保右侧详情栏收藏时间显示正确 |
-| `_on_online_library_item_selected()` | `added_at` 显示逻辑修正：空字符串 → `"--"`，`"__UNSAVED__"` → `"未收藏"` |
-| `play_media()` | 播放本地文件时清空 `self._current_online_info = {}`，防止过期检测误触发 |
-| `_rebuild_playlist_page()` | 连接 `play_online_requested` 信号至 `_on_card_play_requested` |
+| 变更项                               | 说明                                                                                                 |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `_on_search_results()`               | 搜索结果卡片标注"✓ 已收藏"状态（禁用保存按钮，文字改为已收藏提示）                                   |
+| `_on_card_save_requested()`          | 保存后 statusbar 显示"✓ 已收藏到在线媒体库"                                                          |
+| `_add_online_media_to_playlist()`    | 弹出歌单选择器（`QDialog + QListWidget`），选中后调用 `add_online_to_playlist`，同时静默刷新歌单控件 |
+| `_play_from_online_library()`        | 传递 `added_at` 字段至 `video_info` dict，确保右侧详情栏收藏时间显示正确                             |
+| `_on_online_library_item_selected()` | `added_at` 显示逻辑修正：空字符串 → `"--"`，`"__UNSAVED__"` → `"未收藏"`                             |
+| `play_media()`                       | 播放本地文件时清空 `self._current_online_info = {}`，防止过期检测误触发                              |
+| `_rebuild_playlist_page()`           | 连接 `play_online_requested` 信号至 `_on_card_play_requested`                                        |
 
 ---
 
 ### Bug 修复汇总
 
-| # | 现象 | 根因 | 修复 |
-|---|------|------|------|
-| 1 | 在线播放断连（`-10054 WSAECONNRESET`） | 每次请求新建 TCP 连接 | `bilibili_proxy.py` 使用 `requests.Session` 连接池复用 TCP |
-| 2 | B 站搜索封面 403 | 缺少 `Referer` 头 | `ThumbnailLoader` 添加 `Referer: https://www.bilibili.com/` |
-| 3 | 在线资源不在播放队列 | 在线媒体存入独立的 `_online_queue`，队列 Widget 不感知 | 统一插入 `_playlist`，`is_online=True` 标记 |
-| 4 | 点击上一首/下一首弹出"文件不存在" | `_play_next` / `_play_previous` 直接调用 `play_media(file_path)`，在线条目无本地路径 | 改为 `_play_playlist_item(m)` 统一分发 |
-| 5 | 单曲循环在线条目无法重播 | `_play_next_by_mode` 的 single 分支直接 `setPosition(0)` | 在线条目改为重新提取流 URL |
-| 6 | 收藏时间在库中显示"未收藏" | `_play_from_online_library` 未传 `added_at` | 传入完整字段，同时修正空字符串/`__UNSAVED__` 的显示逻辑 |
+| #   | 现象                                   | 根因                                                                                 | 修复                                                        |
+| --- | -------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| 1   | 在线播放断连（`-10054 WSAECONNRESET`） | 每次请求新建 TCP 连接                                                                | `bilibili_proxy.py` 使用 `requests.Session` 连接池复用 TCP  |
+| 2   | B 站搜索封面 403                       | 缺少 `Referer` 头                                                                    | `ThumbnailLoader` 添加 `Referer: https://www.bilibili.com/` |
+| 3   | 在线资源不在播放队列                   | 在线媒体存入独立的 `_online_queue`，队列 Widget 不感知                               | 统一插入 `_playlist`，`is_online=True` 标记                 |
+| 4   | 点击上一首/下一首弹出"文件不存在"      | `_play_next` / `_play_previous` 直接调用 `play_media(file_path)`，在线条目无本地路径 | 改为 `_play_playlist_item(m)` 统一分发                      |
+| 5   | 单曲循环在线条目无法重播               | `_play_next_by_mode` 的 single 分支直接 `setPosition(0)`                             | 在线条目改为重新提取流 URL                                  |
+| 6   | 收藏时间在库中显示"未收藏"             | `_play_from_online_library` 未传 `added_at`                                          | 传入完整字段，同时修正空字符串/`__UNSAVED__` 的显示逻辑     |
 
 ---
 
 ### 文件变更历史索引更新
 
-| 文件 | 变更版本 | 主要内容 |
-|------|----------|----------|
-| `Project/services/bilibili_proxy.py` | **新增（迭代 23）** | requests.Session 代理，修复 -10054 |
-| `Project/services/online_stream_worker.py` | **新增（迭代 23）** | yt-dlp 异步流提取线程 |
-| `Project/ui/widgets/online_library_widget.py` | **新增（迭代 23）** | 在线媒体库页面 |
-| `Project/ui/widgets/online_format_dialog.py` | **新增（迭代 23）** | 格式选择对话框 |
-| `Project/ui/widgets/buffered_progress_bar.py` | **新增（迭代 23）** | 缓冲进度条控件 |
-| `Project/core/database.py` | 迭代 1、12、17、**23** | 新增在线媒体表迁移与查询方法 |
-| `Project/ui/widgets/video_card.py` | 迭代 1、**23** | 修复封面 403 |
-| `Project/ui/widgets/playlist_widget.py` | 迭代 12、14、16、17、21、**23** | 在线条目支持、信号扩展 |
-| `Project/ui/main_window.py` | 迭代 1~22、**23** | 播放队列统一化、在线播放全面接入 |
+| 文件                                          | 变更版本                        | 主要内容                           |
+| --------------------------------------------- | ------------------------------- | ---------------------------------- |
+| `Project/services/bilibili_proxy.py`          | **新增（迭代 23）**             | requests.Session 代理，修复 -10054 |
+| `Project/services/online_stream_worker.py`    | **新增（迭代 23）**             | yt-dlp 异步流提取线程              |
+| `Project/ui/widgets/online_library_widget.py` | **新增（迭代 23）**             | 在线媒体库页面                     |
+| `Project/ui/widgets/online_format_dialog.py`  | **新增（迭代 23）**             | 格式选择对话框                     |
+| `Project/ui/widgets/buffered_progress_bar.py` | **新增（迭代 23）**             | 缓冲进度条控件                     |
+| `Project/core/database.py`                    | 迭代 1、12、17、**23**          | 新增在线媒体表迁移与查询方法       |
+| `Project/ui/widgets/video_card.py`            | 迭代 1、**23**                  | 修复封面 403                       |
+| `Project/ui/widgets/playlist_widget.py`       | 迭代 12、14、16、17、21、**23** | 在线条目支持、信号扩展             |
+| `Project/ui/main_window.py`                   | 迭代 1~22、**23**               | 播放队列统一化、在线播放全面接入   |
 
 ---
 
