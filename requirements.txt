@@ -18,6 +18,9 @@ requests>=2.31.0
 # 数据统计图表（数据统计模块所需）
 matplotlib>=3.5.0
 
+# 全局快捷键支持（可选，缺失时仅本地 QShortcut 生效）
+keyboard>=0.13.5
+
 # FFmpeg工具（可选，用于音频转码）
 # 注意: FFmpeg需要单独安装，不是Python包
 # Windows: 下载 ffmpeg.exe 并添加到系统PATH

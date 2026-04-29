@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QScrollArea, QFrame, QGridLayout,
     QSizePolicy, QTableWidget, QTableWidgetItem,
     QHeaderView, QAbstractItemView, QSpacerItem,
+    QStackedWidget,
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -91,6 +92,18 @@ def _fmt_size(b) -> str:
     if b >= 1024:
         return f"{b / 1024:.0f} KB"
     return f"{b} B"
+
+
+def _fmt_seconds(s) -> str:
+    """将秒数格式化为人类可读时长，如 1小时23分 或 45分钟"""
+    s = int(s or 0)
+    if s < 60:
+        return f"{s}秒"
+    m, sec = divmod(s, 60)
+    h, m = divmod(m, 60)
+    if h:
+        return f"{h}小时{m:02d}分"
+    return f"{m}分{sec:02d}秒"
 
 
 # ═══════════════════ 概览卡片组件 ═══════════════════
@@ -313,6 +326,30 @@ class StatisticsWidget(QWidget):
         title = QLabel("📊 数据统计")
         title.setStyleSheet("font-size: 16px; font-weight: bold; color: #2c3e50;")
         h_lay.addWidget(title)
+        h_lay.addSpacing(20)
+
+        # Tab 切换按钮
+        _TAB_BASE = (
+            "QPushButton { font-size: 13px; border: none; border-radius: 4px;"
+            " padding: 4px 14px; background: transparent; color: #7f8c8d; }"
+            "QPushButton:hover { background: #eaf4fd; color: #2c3e50; }"
+        )
+        _TAB_ACTIVE = (
+            "QPushButton { font-size: 13px; font-weight: bold; border: none;"
+            " border-radius: 4px; padding: 4px 14px;"
+            " background: #eaf4fd; color: #2980b9; }"
+        )
+        self._tab_asset_btn = QPushButton("资源统计")
+        self._tab_play_btn  = QPushButton("听歌记录")
+        for btn in (self._tab_asset_btn, self._tab_play_btn):
+            btn.setFixedHeight(30)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._tab_asset_btn.setStyleSheet(_TAB_ACTIVE)
+        self._tab_play_btn.setStyleSheet(_TAB_BASE)
+        self._tab_asset_btn.clicked.connect(lambda: self._switch_tab(0))
+        self._tab_play_btn.clicked.connect(lambda: self._switch_tab(1))
+        h_lay.addWidget(self._tab_asset_btn)
+        h_lay.addWidget(self._tab_play_btn)
         h_lay.addStretch()
 
         self._refreshBtn = QPushButton("⟳  刷新")
@@ -328,7 +365,33 @@ class StatisticsWidget(QWidget):
         h_lay.addWidget(self._refreshBtn)
         root.addWidget(header)
 
-        # ── 可滚动内容区 ──
+        # ── 双页 StackedWidget ──
+        self._tab_stack = QStackedWidget()
+
+        # 页0：原有资源统计
+        self._tab_stack.addWidget(self._build_asset_page())
+        # 页1：听歌记录
+        self._tab_stack.addWidget(self._build_play_history_page())
+
+        root.addWidget(self._tab_stack)
+
+    def _switch_tab(self, idx: int):
+        _TAB_BASE = (
+            "QPushButton { font-size: 13px; border: none; border-radius: 4px;"
+            " padding: 4px 14px; background: transparent; color: #7f8c8d; }"
+            "QPushButton:hover { background: #eaf4fd; color: #2c3e50; }"
+        )
+        _TAB_ACTIVE = (
+            "QPushButton { font-size: 13px; font-weight: bold; border: none;"
+            " border-radius: 4px; padding: 4px 14px;"
+            " background: #eaf4fd; color: #2980b9; }"
+        )
+        self._tab_asset_btn.setStyleSheet(_TAB_ACTIVE if idx == 0 else _TAB_BASE)
+        self._tab_play_btn.setStyleSheet(_TAB_ACTIVE if idx == 1 else _TAB_BASE)
+        self._tab_stack.setCurrentIndex(idx)
+
+    # ─────────────────── 资源统计页（原有内容） ───────────────────
+    def _build_asset_page(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -360,7 +423,6 @@ class StatisticsWidget(QWidget):
             self._card_row.addWidget(card)
         self._content_layout.addLayout(self._card_row)
 
-        # ── 图表区 ──
         if _HAS_MPL:
             self._build_charts_mpl()
         else:
@@ -368,7 +430,103 @@ class StatisticsWidget(QWidget):
 
         self._content_layout.addStretch()
         scroll.setWidget(content)
-        root.addWidget(scroll)
+        return scroll
+
+    # ─────────────────── 听歌记录页（新增） ───────────────────
+    def _build_play_history_page(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet(
+            "QScrollArea { border: none; background: #f5f6fa; }"
+            "QScrollBar:vertical { width: 7px; background: #f0f0f0; border-radius: 3px; }"
+            "QScrollBar::handle:vertical { background: #bdc3c7; border-radius: 3px; min-height: 30px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+        )
+        content = QWidget()
+        content.setStyleSheet("background: #f5f6fa;")
+        self._ph_layout = QVBoxLayout(content)
+        self._ph_layout.setContentsMargins(16, 16, 16, 16)
+        self._ph_layout.setSpacing(14)
+
+        # 概览卡片
+        ph_card_row = QHBoxLayout()
+        ph_card_row.setSpacing(12)
+        self._ph_cards = {
+            "total_time":  SummaryCard("⏱️", "累计收听",    "--",   _CARD_COLORS[0]),
+            "today_time":  SummaryCard("📅", "今日收听",    "--",   _CARD_COLORS[1]),
+            "play_count":  SummaryCard("▶",  "播放次数",    "--",   _CARD_COLORS[2]),
+            "uniq_tracks": SummaryCard("🎶", "不重复曲目",  "--",   _CARD_COLORS[3]),
+        }
+        for c in self._ph_cards.values():
+            ph_card_row.addWidget(c)
+        self._ph_layout.addLayout(ph_card_row)
+
+        # 时间周期选择
+        period_row = QHBoxLayout()
+        period_row.setContentsMargins(0, 0, 0, 0)
+        period_lbl = QLabel("时间周期：")
+        period_lbl.setStyleSheet("font-size: 13px; color: #2c3e50;")
+        period_row.addWidget(period_lbl)
+        _BTN_PERIOD = (
+            "QPushButton { font-size: 12px; border: 1px solid #dee2e6; border-radius: 4px;"
+            " padding: 4px 14px; background: white; color: #2c3e50; }"
+            "QPushButton:checked { background: #3498db; color: white; border-color: #3498db; }"
+            "QPushButton:hover:!checked { background: #f0f4f8; }"
+        )
+        self._period_btns: dict[str, QPushButton] = {}
+        for key, label in [("week", "近7天"), ("month", "近30天"), ("year", "近12月")]:
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.setStyleSheet(_BTN_PERIOD)
+            btn.setFixedHeight(28)
+            btn.clicked.connect(lambda _, k=key: self._on_period_changed(k))
+            self._period_btns[key] = btn
+            period_row.addWidget(btn)
+        self._period_btns["week"].setChecked(True)
+        period_row.addStretch()
+        self._ph_layout.addLayout(period_row)
+
+        # 趋势图
+        if _HAS_MPL:
+            self._ph_trend_card = _ChartCard("📈 每日收听时长（分钟）", figsize=(5.5, 2.2))
+            self._ph_trend_card.setMinimumHeight(230)
+            self._ph_layout.addWidget(self._ph_trend_card)
+
+        # 排行榜表格
+        self._ph_top_frame = QFrame()
+        self._ph_top_frame.setObjectName("sectionCard")
+        self._ph_top_frame.setStyleSheet(_SECTION_STYLE)
+        top_lay = QVBoxLayout(self._ph_top_frame)
+        top_lay.setContentsMargins(14, 12, 14, 12)
+        top_lay.setSpacing(8)
+        top_title = QLabel("🏆 播放排行 Top 10")
+        top_title.setStyleSheet("font-size: 13px; font-weight: bold; color: #2c3e50;")
+        top_lay.addWidget(top_title)
+
+        self._ph_top_table = QTableWidget(0, 3)
+        self._ph_top_table.setHorizontalHeaderLabels(["曲目", "播放次数", "累计时长"])
+        self._ph_top_table.setStyleSheet(_TABLE_STYLE)
+        self._ph_top_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._ph_top_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._ph_top_table.setAlternatingRowColors(True)
+        self._ph_top_table.verticalHeader().setVisible(False)
+        self._ph_top_table.setShowGrid(False)
+        hdr = self._ph_top_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self._ph_top_table.setColumnWidth(1, 80)
+        self._ph_top_table.setColumnWidth(2, 100)
+        self._ph_top_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        top_lay.addWidget(self._ph_top_table)
+        self._ph_layout.addWidget(self._ph_top_frame)
+
+        self._ph_layout.addStretch()
+        scroll.setWidget(content)
+        self._ph_current_period = "week"
+        self._ph_db = None
+        return scroll
 
     # ─────── matplotlib 图表构建 ───────
     def _build_charts_mpl(self):
@@ -419,16 +577,126 @@ class StatisticsWidget(QWidget):
         self._content_layout.addWidget(note)
 
     # ─────────────────── 刷新数据 ───────────────────
-    def refresh(self, media_list: list, download_history: list = None):
+    def refresh(self, media_list: list, download_history: list = None, db=None):
         """由主窗口调用，传入数据后重绘所有统计"""
         self._media_list = media_list or []
         self._history = download_history or []
+        self._ph_db = db
         self._update_cards()
         if _HAS_MPL:
             self._update_charts_mpl()
         else:
             self._update_charts_text()
         self._uploader_table.refresh(self._media_list)
+        if db is not None:
+            self._refresh_play_history()
+
+    def _on_period_changed(self, period: str):
+        self._ph_current_period = period
+        for key, btn in self._period_btns.items():
+            btn.setChecked(key == period)
+        self._refresh_play_history()
+
+    def _refresh_play_history(self):
+        """刷新听歌记录 Tab 的所有数据"""
+        db = self._ph_db
+        if db is None:
+            return
+
+        # 概览卡片
+        try:
+            ov = db.get_play_overview()
+            self._ph_cards["total_time"].set_value(_fmt_seconds(ov.get('total_seconds', 0)))
+            self._ph_cards["today_time"].set_value(_fmt_seconds(ov.get('today_seconds', 0)))
+            self._ph_cards["play_count"].set_value(str(ov.get('total_plays', 0)))
+            self._ph_cards["uniq_tracks"].set_value(str(ov.get('unique_tracks', 0)))
+        except Exception:
+            pass
+
+        # 趋势图
+        if _HAS_MPL:
+            try:
+                period = getattr(self, '_ph_current_period', 'week')
+                if period == 'week':
+                    trend_data = db.get_play_trend(7)
+                elif period == 'month':
+                    trend_data = db.get_play_trend(30)
+                else:
+                    trend_data = db.get_play_trend_monthly(12)
+                self._update_play_trend_chart(trend_data)
+            except Exception:
+                pass
+
+        # Top 10 排行
+        try:
+            top = db.get_top_played(10)
+            self._ph_top_table.setRowCount(len(top))
+            for row, item in enumerate(top):
+                def _it(text, align=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter):
+                    ti = QTableWidgetItem(text)
+                    ti.setTextAlignment(align)
+                    ti.setFlags(ti.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    return ti
+                self._ph_top_table.setItem(row, 0, _it(item.get('title', '--')))
+                self._ph_top_table.setItem(row, 1, _it(
+                    str(item.get('play_count', 0)),
+                    Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
+                ))
+                self._ph_top_table.setItem(row, 2, _it(
+                    _fmt_seconds(item.get('total_seconds', 0)),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                ))
+        except Exception:
+            pass
+
+    def _update_play_trend_chart(self, trend_data: list):
+        """绘制听歌时长趋势柱状图"""
+        fig = self._ph_trend_card.fig
+        fig.clear()
+        ax = fig.add_subplot(111)
+        ax.set_facecolor("#ffffff")
+        fig.patch.set_facecolor("#ffffff")
+
+        if not trend_data:
+            ax.text(0.5, 0.5, "暂无数据", ha="center", va="center",
+                    fontsize=12, color="#bdc3c7", transform=ax.transAxes)
+            ax.axis("off")
+            self._ph_trend_card.canvas.draw()
+            return
+
+        import matplotlib.ticker as ticker
+        labels = [d.get('date', '')[-5:] for d in trend_data]   # MM-DD 或 MM
+        values = [d.get('seconds', 0) / 60 for d in trend_data]  # 转换为分钟
+        x = range(len(labels))
+
+        bars = ax.bar(x, values, color="#3498db", width=0.6, edgecolor="white", linewidth=1)
+        ax.plot(x, values, color="#1abc9c", marker="o", linewidth=1.5,
+                markersize=5, markerfacecolor="white",
+                markeredgewidth=2, markeredgecolor="#1abc9c", zorder=5)
+
+        ax.set_xticks(list(x))
+        # 太多标签时减少显示
+        if len(labels) > 14:
+            step = len(labels) // 10
+            visible = [lb if i % step == 0 else '' for i, lb in enumerate(labels)]
+            ax.set_xticklabels(visible, fontsize=8, color="#2c3e50")
+        else:
+            ax.set_xticklabels(labels, fontsize=9, color="#2c3e50")
+        ax.set_ylabel("分钟", fontsize=9, color="#7f8c8d")
+        ax.tick_params(axis="y", labelsize=8, colors="#7f8c8d")
+        ax.yaxis.set_major_locator(ticker.MaxNLocator(integer=True))
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_color("#e8ecf0")
+        ax.spines["bottom"].set_color("#e8ecf0")
+
+        for xi, val in zip(x, values):
+            if val > 0:
+                ax.text(xi, val + 0.02 * (max(values) or 1), f"{val:.1f}",
+                        ha="center", va="bottom", fontsize=7, color="#2c3e50")
+
+        fig.tight_layout(pad=0.5)
+        self._ph_trend_card.canvas.draw()
 
     # ─────── 概览卡片数值 ───────
     def _update_cards(self):

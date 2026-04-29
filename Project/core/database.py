@@ -1,7 +1,7 @@
 # DBManager - 数据库管理器（单例模式）
 import sqlite3
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Dict, Optional
 
 class DatabaseManager:
@@ -86,6 +86,18 @@ class DatabaseManager:
                 added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY(playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
                 FOREIGN KEY(media_id) REFERENCES media_assets(id) ON DELETE CASCADE
+            )
+        ''')
+
+        # 播放历史表（听歌时长统计数据源）
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS play_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_id INTEGER,
+                title TEXT NOT NULL,
+                play_date TEXT NOT NULL,
+                started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                seconds_played REAL DEFAULT 0
             )
         ''')
 
@@ -293,4 +305,81 @@ class DatabaseManager:
             WHERE pi.playlist_id = ?
             ORDER BY pi.position ASC
         ''', (playlist_id,))
+        return [dict(r) for r in self.cursor.fetchall()]
+
+    # ══════════════════════════════════════════════════
+    # 播放历史 / 听歌统计
+    # ══════════════════════════════════════════════════
+
+    def record_play(self, media_id: Optional[int], title: str, seconds: float):
+        """记录一次播放会话（少于 3 秒不计入）"""
+        if seconds < 3:
+            return
+        today = datetime.now().strftime('%Y-%m-%d')
+        self.cursor.execute(
+            'INSERT INTO play_history (media_id, title, play_date, seconds_played) VALUES (?, ?, ?, ?)',
+            (media_id, title, today, round(seconds, 1))
+        )
+        self.conn.commit()
+
+    def get_play_overview(self) -> Dict:
+        """获取总体播放统计概览"""
+        today = datetime.now().strftime('%Y-%m-%d')
+        self.cursor.execute('SELECT COALESCE(SUM(seconds_played), 0) FROM play_history')
+        total_seconds = self.cursor.fetchone()[0]
+        self.cursor.execute(
+            'SELECT COALESCE(SUM(seconds_played), 0) FROM play_history WHERE play_date = ?',
+            (today,)
+        )
+        today_seconds = self.cursor.fetchone()[0]
+        self.cursor.execute('SELECT COUNT(*) FROM play_history WHERE seconds_played >= 10')
+        total_plays = self.cursor.fetchone()[0]
+        self.cursor.execute('SELECT COUNT(DISTINCT title) FROM play_history')
+        unique_tracks = self.cursor.fetchone()[0]
+        return {
+            'total_seconds': float(total_seconds),
+            'today_seconds': float(today_seconds),
+            'total_plays': int(total_plays),
+            'unique_tracks': int(unique_tracks),
+        }
+
+    def get_play_trend(self, days: int = 7) -> List[Dict]:
+        """获取最近 N 天每日播放时长（秒）"""
+        result = []
+        for i in range(days - 1, -1, -1):
+            date_str = (datetime.now() - timedelta(days=i)).strftime('%Y-%m-%d')
+            self.cursor.execute(
+                'SELECT COALESCE(SUM(seconds_played), 0) FROM play_history WHERE play_date = ?',
+                (date_str,)
+            )
+            result.append({'date': date_str, 'seconds': float(self.cursor.fetchone()[0])})
+        return result
+
+    def get_play_trend_monthly(self, months: int = 12) -> List[Dict]:
+        """获取最近 N 个月每月播放时长"""
+        result = []
+        now = datetime.now()
+        for i in range(months - 1, -1, -1):
+            month_offset = now.month - 1 - i
+            year = now.year + month_offset // 12
+            month = month_offset % 12 + 1
+            month_str = f"{year}-{month:02d}"
+            self.cursor.execute(
+                "SELECT COALESCE(SUM(seconds_played), 0) FROM play_history WHERE play_date LIKE ?",
+                (f'{month_str}%',)
+            )
+            result.append({'date': month_str, 'seconds': float(self.cursor.fetchone()[0])})
+        return result
+
+    def get_top_played(self, limit: int = 10) -> List[Dict]:
+        """获取播放次数最多的歌曲排行"""
+        self.cursor.execute('''
+            SELECT title,
+                   COUNT(*) AS play_count,
+                   COALESCE(SUM(seconds_played), 0) AS total_seconds
+            FROM play_history
+            GROUP BY title
+            ORDER BY play_count DESC, total_seconds DESC
+            LIMIT ?
+        ''', (limit,))
         return [dict(r) for r in self.cursor.fetchall()]

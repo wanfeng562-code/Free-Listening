@@ -45,6 +45,23 @@ class ConfigManager:
         'bilibili': {
             'cookie_path': '',
         },
+        'hotkeys': {
+            'global_enabled': True,
+            'local': {
+                'play_pause':   'Ctrl+P',
+                'next_track':   'Ctrl+Right',
+                'prev_track':   'Ctrl+Left',
+                'volume_up':    'Ctrl+Up',
+                'volume_down':  'Ctrl+Down',
+            },
+            'global': {
+                'play_pause':   'ctrl+alt+p',
+                'next_track':   'ctrl+alt+right',
+                'prev_track':   'ctrl+alt+left',
+                'volume_up':    'ctrl+alt+up',
+                'volume_down':  'ctrl+alt+down',
+            },
+        },
     }
     
     def __new__(cls):

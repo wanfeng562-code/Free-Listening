@@ -4,6 +4,7 @@
 import os
 import importlib.util
 import sys
+import time
 
 # ─── 资源文件预加载（确保图标能在 setupUi 前注册）───────────────────
 _rc_path = os.path.join(
@@ -39,6 +40,8 @@ from .widgets.settings_dialog import SettingsDialog
 from .widgets.statistics_widget import StatisticsWidget
 from .widgets.playlist_widget import PlaylistWidget
 from .widgets.play_queue_widget import PlayQueueWidget
+from .widgets.hotkey_settings_widget import HotkeySettingsWidget
+from ..core.hotkey_manager import HotkeyManager
 
 try:
     from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
@@ -117,6 +120,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._init_operation_log()
         self._setup_menus()             # 菜单栏功能实现
         self._apply_startup_config()
+        self._init_hotkeys()            # 快捷键（本地 + 全局）
         self.log_action("系统启动完成，欢迎使用本地音视频资源管理系统")
         self.statusbar.hide()   # 隐藏底部状态栏（含右下角尺寸拉伸手柄）
 
@@ -776,6 +780,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             if hasattr(self, 'volumeSlider'):
                 self.volumeSlider.setValue(vol)
 
+    def closeEvent(self, event):
+        """关闭窗口时保存最后的播放记录，并释放全局快捷键"""
+        self._flush_play_record()
+        if hasattr(self, '_hotkey_manager'):
+            self._hotkey_manager.unregister_all()
+        super().closeEvent(event)
+
     def _init_settings_nav_btn(self):
         """直接复用 UI 中已有的 btnSettings，连接到设置对话框，不再新建重复按钮"""
         self.btnSettings.setCheckable(False)
@@ -1294,8 +1305,18 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._settings_widget.go_back.connect(self._close_settings_page)
         lay.addWidget(self._settings_widget)
 
+        # 快捷键设置卡片（内嵌到设置页最后）
+        self._hotkey_settings_widget = HotkeySettingsWidget(page)
+        self._hotkey_settings_widget.changed.connect(self._on_hotkeys_changed)
+        lay.addWidget(self._hotkey_settings_widget)
+
         self.contentStackedWidget.addWidget(page)
         self._settings_page_index = self.contentStackedWidget.indexOf(page)
+
+    def _on_hotkeys_changed(self):
+        """快捷键设置变更 → 重新注册全局快捷键"""
+        if hasattr(self, '_hotkey_manager'):
+            self._hotkey_manager.register_all()
 
     def _close_settings_page(self):
         """s设置页返回上一个页面"""
@@ -2060,9 +2081,69 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         try:
             media_list = self.facade.get_local_media_list()
             history = self.facade.db_manager.get_download_history(limit=200)
-            self._statistics_widget.refresh(media_list, history)
+            self._statistics_widget.refresh(media_list, history, db=self.facade.db_manager)
         except Exception as e:
             print(f"刷新统计失败: {e}")
+
+    def _flush_play_record(self):
+        """将当前曲目的已播放时长写入数据库（<3秒不记录）"""
+        if not self._track_title:
+            return
+        total = self._track_accumulated
+        if self._track_start_time > 0:
+            total += time.time() - self._track_start_time
+        # 重置追踪状态
+        self._track_start_time = 0.0
+        self._track_accumulated = 0.0
+        title = self._track_title
+        mid = self._track_media_id
+        self._track_title = ""
+        self._track_media_id = None
+        if total < 3:
+            return
+        try:
+            self.facade.db_manager.record_play(mid, title, total)
+        except Exception as e:
+            print(f"[play_record] 写入失败: {e}")
+
+    def _init_hotkeys(self):
+        """初始化全局快捷键管理器和本地 QShortcut 快捷键"""
+        from PyQt6.QtGui import QShortcut, QKeySequence
+
+        # 全局快捷键（依赖 keyboard 库，可选）
+        self._hotkey_manager = HotkeyManager(self._cfg)
+        self._hotkey_manager.play_pause_triggered.connect(self._on_play_pause_clicked)
+        self._hotkey_manager.next_track_triggered.connect(self._play_next)
+        self._hotkey_manager.prev_track_triggered.connect(self._play_previous)
+        self._hotkey_manager.volume_up_triggered.connect(self._on_volume_up)
+        self._hotkey_manager.volume_down_triggered.connect(self._on_volume_down)
+        self._hotkey_manager.register_all()
+
+        # 本地 QShortcut（窗口激活时生效）
+        local = self._cfg.get('hotkeys', {}).get('local', {})
+        _shortcuts = {
+            local.get('play_pause',  'Ctrl+P'):     self._on_play_pause_clicked,
+            local.get('next_track',  'Ctrl+Right'): self._play_next,
+            local.get('prev_track',  'Ctrl+Left'):  self._play_previous,
+            local.get('volume_up',   'Ctrl+Up'):    self._on_volume_up,
+            local.get('volume_down', 'Ctrl+Down'):  self._on_volume_down,
+        }
+        for combo, slot in _shortcuts.items():
+            if not combo:
+                continue
+            try:
+                sc = QShortcut(QKeySequence(combo), self)
+                sc.activated.connect(slot)
+            except Exception as e:
+                print(f"[hotkeys] 本地快捷键注册失败 {combo}: {e}")
+
+    def _on_volume_up(self):
+        v = min(100, self.volumeSlider.value() + 5)
+        self.volumeSlider.setValue(v)
+
+    def _on_volume_down(self):
+        v = max(0, self.volumeSlider.value() - 5)
+        self.volumeSlider.setValue(v)
 
     # ══════════════════════════════════════════════════
     # 播放模式
@@ -2249,6 +2330,12 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.btnPrevious.clicked.connect(self._play_previous)
         self.btnNext.clicked.connect(self._play_next)
 
+        # 播放时长追踪变量
+        self._track_title: str = ""
+        self._track_media_id = None
+        self._track_start_time: float = 0.0      # time.time() 上次 play() 的时刻
+        self._track_accumulated: float = 0.0     # 本曲已累积的播放秒数
+
     def _init_player_ui_extras(self):
         """播控条三栏补充：左侧加入时长显示，右侧加入音量百分比标签"""
         # ── 左侧面板：在 labelNowPlaying 下方插入时长标签 ──────────
@@ -2432,6 +2519,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             QMessageBox.warning(self, "无法播放", f"文件不存在:\n{path}")
             return
 
+        # 保存上一首的播放记录
+        self._flush_play_record()
+
         # 确定是否是视频文件
         ext = os.path.splitext(path)[1].lower().lstrip(".")
         is_video = ext in {"mp4", "mkv", "avi", "mov", "webm", "flv", "ts", "rmvb", "wmv"}
@@ -2440,6 +2530,12 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         from PyQt6.QtCore import QUrl
         self._player.setSource(QUrl.fromLocalFile(os.path.abspath(path)))
         self._player.play()
+
+        # 启动新曲播放时长追踪
+        self._track_title = title or os.path.basename(path)
+        self._track_media_id = None
+        self._track_accumulated = 0.0
+        self._track_start_time = time.time()
 
         # 更新 labelNowPlaying
         display = title or os.path.basename(path)
@@ -2458,6 +2554,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         if matched_media:
             self._on_library_item_selected(matched_media)
+            self._track_media_id = matched_media.get('id')
         else:
             import os.path as _op
             self._on_library_item_selected({
@@ -2542,8 +2639,22 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         )
         self._update_play_pause_icon(playing)
 
+        # 追踪播放时长
+        if not _MULTIMEDIA_AVAILABLE:
+            return
+        if state == QMediaPlayer.PlaybackState.PlayingState:
+            # 恢复/开始播放 → 记录起点
+            self._track_start_time = time.time()
+        elif state in (QMediaPlayer.PlaybackState.PausedState,
+                       QMediaPlayer.PlaybackState.StoppedState):
+            # 暂停/停止 → 累积已播放时长
+            if self._track_start_time > 0:
+                self._track_accumulated += time.time() - self._track_start_time
+                self._track_start_time = 0.0
+
     def _on_media_status(self, status):
         if _MULTIMEDIA_AVAILABLE and status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self._flush_play_record()    # 曲目自然播完 → 落库
             self._play_next_by_mode()
 
     def _play_next_by_mode(self):
