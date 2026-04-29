@@ -1,0 +1,25 @@
+# 本地音视频资源管理与智能转换系统
+# 依赖包列表
+
+# PyQt6 - GUI框架
+PyQt6>=6.4.0
+# PyQt6 多媒体支持（内置播放器所需）
+PyQt6-Qt6-Multimedia>=6.4.0
+
+# yt-dlp - 音视频下载核心
+yt-dlp>=2023.10.13
+
+# 音频元数据处理
+mutagen>=1.46.0
+
+# 网络请求（用于下载封面）
+requests>=2.31.0
+
+# 数据统计图表（数据统计模块所需）
+matplotlib>=3.5.0
+
+# FFmpeg工具（可选，用于音频转码）
+# 注意: FFmpeg需要单独安装，不是Python包
+# Windows: 下载 ffmpeg.exe 并添加到系统PATH
+# macOS: brew install ffmpeg
+# Linux: apt-get install ffmpeg

@@ -1,0 +1,36 @@
+# encoding: utf-8
+# Windows 可执行文件版本信息
+# 由 PyInstaller --version-file 引用
+
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 0, 0, 0),
+    prodvers=(1, 0, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          u'080404b0',
+          [
+            StringStruct(u'CompanyName',      u''),
+            StringStruct(u'FileDescription',  u'本地音视频资源管理与智能转换系统'),
+            StringStruct(u'FileVersion',      u'1.0.0'),
+            StringStruct(u'InternalName',     u'LocalMedia'),
+            StringStruct(u'LegalCopyright',   u'Copyright © 2026'),
+            StringStruct(u'OriginalFilename', u'LocalMedia.exe'),
+            StringStruct(u'ProductName',      u'本地音视频资源管理与智能转换系统'),
+            StringStruct(u'ProductVersion',   u'1.0.0'),
+          ]
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct(u'Translation', [0x0804, 1200])])
+  ]
+)
