@@ -9,6 +9,11 @@
 ✅ **本地媒体库** - SQLite数据库管理下载历史和媒体资产  
 ✅ **多任务并发** - 支持同时进行多个下载任务  
 ✅ **设计模式实践** - 7种GoF设计模式的工程化应用  
+✅ **在线播放** - 直接在线播放B站视频/音频，支持大会员格式，自动处理CDN断连  
+✅ **在线媒体库** - 收藏在线媒体，加入歌单，与本地资源统一播放队列  
+✅ **我的歌单** - 本地歌单管理，支持本地与在线媒体混合组队  
+✅ **播放队列** - 可视化队列面板，支持单曲/顺序/随机/列表循环四种模式  
+✅ **数据统计** - matplotlib图表展示资源分布、下载趋势、格式占比  
 
 ## 技术架构
 
@@ -27,21 +32,38 @@
 ### 项目结构
 ```
 Project/
-├── main.py                 # 程序入口
-├── core/                   # 核心逻辑层
-│   ├── adapter.py         # 适配器模式：yt-dlp适配器
-│   ├── config.py          # 单例模式：配置管理器
-│   ├── database.py        # 单例模式：数据库管理器
-│   ├── decorators.py      # 装饰模式：元数据增强
-│   ├── factory.py         # 工厂模式：任务工厂
-│   └── strategies.py      # 策略模式：转码策略
-├── services/              # 服务层
-│   ├── task_thread.py     # 观察者模式：后台任务线程
-│   ├── download_manager.py # 单例模式：下载管理器
-│   └── facade.py          # 外观模式：系统外观
-└── ui/                    # UI层
-    ├── main_window.py     # 主窗口业务逻辑
-    └── MainWindow_ui.py   # Qt Designer生成的UI代码
+├── main.py                          # 程序入口
+├── core/                            # 核心逻辑层
+│   ├── adapter.py                  # 适配器模式：yt-dlp适配器（含FFmpegMetadata后处理）
+│   ├── bilibili_account.py         # B站账号管理：Cookie解析、用户信息获取
+│   ├── bilibili_search.py          # B站搜索与格式获取（含Cookie注入、限流重试）
+│   ├── config.py                   # 单例模式：配置管理器
+│   ├── database.py                 # 单例模式：数据库管理器（含在线媒体表）
+│   ├── decorators.py               # 装饰模式：元数据增强（含JSON旁挂文件）
+│   ├── factory.py                  # 工厂模式：任务工厂
+│   └── strategies.py               # 策略模式：转码策略
+├── services/                        # 服务层
+│   ├── bilibili_proxy.py           # B站CDN代理（requests.Session，修复-10054）
+│   ├── download_manager.py         # 单例模式：下载管理器
+│   ├── facade.py                   # 外观模式：系统外观
+│   ├── online_stream_worker.py     # 在线流提取线程（yt-dlp异步）
+│   ├── search_worker.py            # 搜索/格式/账号Worker线程
+│   └── task_thread.py              # 观察者模式：下载任务线程
+└── ui/                              # UI层
+    ├── main_window.py              # 主窗口业务逻辑
+    ├── MainWindow_ui.py            # Qt Designer生成的UI代码
+    └── widgets/                    # 自定义控件
+        ├── buffered_progress_bar.py    # 带缓冲显示的进度条
+        ├── download_dialog.py          # 下载格式选择对话框
+        ├── download_manager_widget.py  # 下载管理器面板
+        ├── library_widget.py           # 本地媒体库列表
+        ├── online_format_dialog.py     # 在线格式选择对话框
+        ├── online_library_widget.py    # 在线媒体库页面
+        ├── play_queue_widget.py        # 播放队列浮层面板
+        ├── playlist_widget.py          # 歌单管理控件
+        ├── settings_dialog.py          # 系统设置对话框
+        ├── statistics_widget.py        # 数据统计可视化面板
+        └── video_card.py               # B站搜索结果卡片
 ```
 
 ## 安装与运行
@@ -56,6 +78,9 @@ Project/
 ```bash
 pip install -r requirements.txt
 ```
+
+> 依赖包含：`PyQt6`、`PyQt6-Qt6-Multimedia`、`yt-dlp`、`mutagen`、`requests`、`matplotlib`、`keyboard`  
+> FFmpeg 需单独安装并加入系统 PATH（用于音频转码与元数据嵌入）。
 
 ### 3. 运行程序
 
@@ -87,16 +112,31 @@ python final_test.py
 
 ## 使用说明
 
+### 在线搜索与播放
+1. 点击左侧「在线搜索」，输入关键词或 BV 号
+2. 点击卡片的「▶ 播放」按钮直接在线播放，或「💾 收藏」保存到在线媒体库
+3. 在线资源会自动加入播放队列，可通过底部"上一首/下一首"正常切换
+
 ### 下载音频
 1. 在搜索框输入视频URL（支持B站等平台）
 2. 点击"搜索/解析"按钮
 3. 系统自动解析、下载音频并添加元数据
 4. 完成后自动添加到本地媒体库
 
+### 我的歌单
+- 创建歌单，将本地媒体或在线媒体加入歌单
+- 在线条目以 🌐 前缀+蓝色区分；双击在线条目自动提取流并播放
+- 右键菜单支持"下一首播放"、"从歌单移除"
+
+### 播放队列
+- 点击底部「播放队列」按钮显示/隐藏队列面板
+- 支持单曲循环 / 随机 / 顺序 / 列表循环四种模式
+- 在线条目与本地条目统一显示，切换无缝衔接
+
 ### 本地媒体库
-- 查看所有已下载的音频文件
-- 支持搜索和筛选
-- 显示标题、艺术家、专辑等信息
+- 查看所有已下载的媒体文件，支持搜索和筛选
+- 右键可删除记录或同时删除文件
+- 「同步检查」自动移除数据库中已缺失的文件记录
 
 ### 下载管理
 - 查看当前进行中的下载任务
@@ -151,6 +191,17 @@ result = audio.process()
 - thumbnail_url, source_url
 - created_at, updated_at
 
+### 在线媒体表 (online_media)
+- id, title, artist, duration
+- page_url, stream_url, thumbnail_url
+- added_at
+
+### 歌单表 (playlists)
+- id, name, created_at
+
+### 歌单条目表 (playlist_items)
+- playlist_id, media_id（本地）, online_media_id（在线）, position
+
 ### 下载历史表 (download_history)
 - id, url, title, status
 - error_msg, file_path
@@ -174,7 +225,7 @@ class LyricDecorator(AudioDecorator):
 ## 开发者信息
 - **课程设计项目** - 软件体系结构
 - **设计模式集成** - 7种GoF经典模式
-- **技术栈** - Python + PyQt6 + yt-dlp + SQLite
+- **技术栈** - Python + PyQt6 + yt-dlp + SQLite + requests + matplotlib
 
 ## 许可证
 本项目仅用于学习和课程设计目的。
