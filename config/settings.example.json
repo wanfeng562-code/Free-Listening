@@ -1,32 +1,32 @@
 {
-    "download": {
-        "save_path": "",
-        "max_concurrent": 3,
-        "prefer_format": "m4a",
-        "auto_metadata": true,
-        "auto_cover": true,
-        "ask_before_download": false
-    },
-    "search": {
-        "default_page_size": 20,
-        "default_sort": "totalrank"
-    },
-    "player": {
-        "default_volume": 80,
-        "auto_play": false
-    },
-    "ui": {
-        "theme": "light",
-        "language": "zh_CN",
-        "window_size": [1200, 700],
-        "show_tooltips": true
-    },
-    "network": {
-        "timeout": 30,
-        "retry_times": 3,
-        "proxy": ""
-    },
-    "bilibili": {
-        "cookie_path": ""
-    }
+	"download": {
+		"save_path": "",
+		"max_concurrent": 3,
+		"prefer_format": "m4a",
+		"auto_metadata": true,
+		"auto_cover": true,
+		"ask_before_download": false
+	},
+	"search": {
+		"default_page_size": 20,
+		"default_sort": "totalrank"
+	},
+	"player": {
+		"default_volume": 80,
+		"auto_play": false
+	},
+	"ui": {
+		"theme": "light",
+		"language": "zh_CN",
+		"window_size": [1200, 700],
+		"show_tooltips": true
+	},
+	"network": {
+		"timeout": 30,
+		"retry_times": 3,
+		"proxy": ""
+	},
+	"bilibili": {
+		"cookie_path": ""
+	}
 }
