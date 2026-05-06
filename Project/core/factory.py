@@ -98,7 +98,8 @@ class TaskFactory:
         playlist_patterns = [
             r'[?&]list=',
             r'/playlist/',
-            r'/favlist/',
+            r'/favlist[/?]',
+            r'[?&]fid=',
             r'/collection/',
             r'series',
         ]
