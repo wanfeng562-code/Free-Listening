@@ -1,0 +1,377 @@
+{
+  "info": {
+    "_postman_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "name": "自由听 - B站API外部依赖",
+    "description": "「自由听」音视频资产管理软件 — 外部 HTTP 接口依赖测试集合。\n\n本 Collection 用于验证系统所依赖的 Bilibili 开放 API 可用性，对应项目代码：\n- bilibili_account.py → 账号验证 (nav)\n- bilibili_search.py → 关键词搜索 (search/type)\n- main_window.py → 视频详情 (view)\n\n导入后请先选择环境「自由听-测试环境」，并填写 Cookie 相关变量。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01 账号与登录",
+      "item": [
+        {
+          "name": "验证 Cookie 登录状态 (nav)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 状态码为 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const json = pm.response.json();",
+                  "",
+                  "pm.test('业务 code 为 0', function () {",
+                  "    pm.expect(json.code).to.eql(0);",
+                  "});",
+                  "",
+                  "pm.test('响应时间 < 12s', function () {",
+                  "    pm.expect(pm.response.responseTime).to.be.below(12000);",
+                  "});",
+                  "",
+                  "if (json.code === 0 && json.data) {",
+                  "    const loggedIn = !json.data.isLogin === false && json.data.isLogin !== 0;",
+                  "    pm.test('已登录时包含用户名', function () {",
+                  "        if (json.data.isLogin) {",
+                  "            pm.expect(json.data.uname).to.be.a('string').and.not.empty;",
+                  "        }",
+                  "    });",
+                  "    console.log('登录状态:', json.data.isLogin, '用户名:', json.data.uname || '未登录');",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "User-Agent",
+                "value": "{{user_agent}}",
+                "type": "text"
+              },
+              {
+                "key": "Referer",
+                "value": "{{referer}}",
+                "type": "text"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json, text/plain, */*",
+                "type": "text"
+              },
+              {
+                "key": "Cookie",
+                "value": "SESSDATA={{SESSDATA}}; bili_jct={{bili_jct}}; DedeUserID={{DedeUserID}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{base_url}}/x/web-interface/nav",
+            "description": "对应 `get_user_info()` / 设置页「测试 Cookie」按钮。\n验证 Cookie 是否有效、能否获取用户昵称与大会员状态。"
+          },
+          "response": []
+        },
+        {
+          "name": "未携带 Cookie 访问 nav（对照组）",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 状态码为 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('业务 code 为 0（接口本身可用）', function () {",
+                  "    pm.expect(json.code).to.eql(0);",
+                  "});",
+                  "",
+                  "pm.test('未登录时 isLogin 为 false', function () {",
+                  "    pm.expect(json.data.isLogin).to.be.false;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "User-Agent",
+                "value": "{{user_agent}}",
+                "type": "text"
+              },
+              {
+                "key": "Referer",
+                "value": "{{referer}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{base_url}}/x/web-interface/nav",
+            "description": "对照测试：不携带 Cookie 时接口仍应正常响应，但 isLogin 为 false。"
+          },
+          "response": []
+        }
+      ],
+      "description": "B 站账号集成相关接口，对应 bilibili_account.py"
+    },
+    {
+      "name": "02 在线搜索",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "// 与 bilibili_search.py 一致：两次搜索间隔 ≥ 1s",
+              "const key = 'last_search_ts';",
+              "const last = parseFloat(pm.collectionVariables.get(key) || '0');",
+              "const now = Date.now();",
+              "const gap = now - last;",
+              "if (gap < 1000 && last > 0) {",
+              "    const wait = 1000 - gap;",
+              "    console.log('节流等待 ' + wait + 'ms（模拟代码 _throttle）');",
+              "    const start = Date.now();",
+              "    while (Date.now() - start < wait) {}",
+              "}",
+              "pm.collectionVariables.set(key, String(Date.now()));",
+              "",
+              "// Cookie 为空时移除 Cookie 头，避免发送 SESSDATA=; 触发风控",
+              "const sess = (pm.environment.get('SESSDATA') || '').trim();",
+              "if (!sess) {",
+              "    pm.request.headers.remove('Cookie');",
+              "    console.warn('⚠️ SESSDATA 为空：搜索极易 412，请填写环境变量或导入 bilibili_cookies.txt');",
+              "} else {",
+              "    console.log('Cookie 已配置，长度:', sess.length);",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "item": [
+        {
+          "name": "关键词搜索 (search/type)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 412) {",
+                  "    console.error('412 风控：① 填写 SESSDATA/bili_jct/DedeUserID ② 等待 2~3 秒后重试 ③ Collection Runner Delay 设 1500ms+');",
+                  "}",
+                  "",
+                  "pm.test('HTTP 状态码为 200（非 412）', function () {",
+                  "    pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "",
+                  "let json = {};",
+                  "try { json = pm.response.json(); } catch (e) {}",
+                  "",
+                  "pm.test('业务 code 为 0', function () {",
+                  "    pm.expect(json.code).to.eql(0);",
+                  "});",
+                  "",
+                  "pm.test('响应时间 < 12s', function () {",
+                  "    pm.expect(pm.response.responseTime).to.be.below(12000);",
+                  "});",
+                  "",
+                  "pm.test('返回 result 数组', function () {",
+                  "    pm.expect(json.data.result).to.be.an('array');",
+                  "});",
+                  "",
+                  "if (json.data && json.data.result && json.data.result.length > 0) {",
+                  "    pm.test('首条结果包含 bvid 与 title', function () {",
+                  "        const first = json.data.result[0];",
+                  "        pm.expect(first.bvid).to.be.a('string').and.not.empty;",
+                  "        pm.expect(first.title).to.be.a('string');",
+                  "    });",
+                  "    pm.collectionVariables.set('bvid', json.data.result[0].bvid);",
+                  "    console.log('已自动保存 bvid:', json.data.result[0].bvid);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {"key": "User-Agent", "value": "{{user_agent}}", "type": "text"},
+              {"key": "Referer", "value": "{{referer}}", "type": "text"},
+              {"key": "Origin", "value": "https://www.bilibili.com", "type": "text"},
+              {"key": "Accept", "value": "application/json, text/plain, */*", "type": "text"},
+              {"key": "Accept-Language", "value": "zh-CN,zh;q=0.9,en;q=0.8", "type": "text"},
+              {"key": "sec-ch-ua", "value": "\"Chromium\";v=\"122\", \"Not(A:Brand\";v=\"24\", \"Microsoft Edge\";v=\"122\"", "type": "text"},
+              {"key": "sec-ch-ua-mobile", "value": "?0", "type": "text"},
+              {"key": "sec-ch-ua-platform", "value": "\"Windows\"", "type": "text"},
+              {"key": "Sec-Fetch-Dest", "value": "empty", "type": "text"},
+              {"key": "Sec-Fetch-Mode", "value": "cors", "type": "text"},
+              {"key": "Sec-Fetch-Site", "value": "same-site", "type": "text"},
+              {"key": "Cookie", "value": "SESSDATA={{SESSDATA}}; bili_jct={{bili_jct}}; DedeUserID={{DedeUserID}}", "type": "text"}
+            ],
+            "url": "{{base_url}}/x/web-interface/search/type?keyword={{search_keyword}}&search_type=video&page={{search_page}}&pagesize={{search_pagesize}}&order={{search_order}}",
+            "description": "对应 `search_bilibili()`。成功后将首条结果的 bvid 写入 Collection 变量供后续请求使用。"
+          },
+          "response": []
+        },
+        {
+          "name": "BV 号精确搜索",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 状态码为 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('业务 code 为 0', function () {",
+                  "    pm.expect(json.code).to.eql(0);",
+                  "});",
+                  "",
+                  "pm.test('搜索结果 bvid 与查询 BV 一致', function () {",
+                  "    if (json.data.result && json.data.result.length > 0) {",
+                  "        pm.expect(json.data.result[0].bvid).to.eql(pm.environment.get('test_bvid'));",
+                  "    }",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {"key": "User-Agent", "value": "{{user_agent}}", "type": "text"},
+              {"key": "Referer", "value": "{{referer}}", "type": "text"},
+              {"key": "Origin", "value": "https://www.bilibili.com", "type": "text"},
+              {"key": "Accept", "value": "application/json, text/plain, */*", "type": "text"},
+              {"key": "Accept-Language", "value": "zh-CN,zh;q=0.9,en;q=0.8", "type": "text"},
+              {"key": "sec-ch-ua", "value": "\"Chromium\";v=\"122\", \"Not(A:Brand\";v=\"24\", \"Microsoft Edge\";v=\"122\"", "type": "text"},
+              {"key": "sec-ch-ua-mobile", "value": "?0", "type": "text"},
+              {"key": "sec-ch-ua-platform", "value": "\"Windows\"", "type": "text"},
+              {"key": "Sec-Fetch-Dest", "value": "empty", "type": "text"},
+              {"key": "Sec-Fetch-Mode", "value": "cors", "type": "text"},
+              {"key": "Sec-Fetch-Site", "value": "same-site", "type": "text"},
+              {"key": "Cookie", "value": "SESSDATA={{SESSDATA}}; bili_jct={{bili_jct}}; DedeUserID={{DedeUserID}}", "type": "text"}
+            ],
+            "url": "{{base_url}}/x/web-interface/search/type?keyword={{test_bvid}}&search_type=video&page=1&pagesize=5&order=totalrank",
+            "description": "模拟用户在搜索框输入 BV 号的场景。"
+          },
+          "response": []
+        }
+      ],
+      "description": "在线搜索功能依赖接口，对应 bilibili_search.py"
+    },
+    {
+      "name": "03 视频详情",
+      "item": [
+        {
+          "name": "获取视频信息 (view)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 状态码为 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const json = pm.response.json();",
+                  "",
+                  "pm.test('业务 code 为 0', function () {",
+                  "    pm.expect(json.code).to.eql(0);",
+                  "});",
+                  "",
+                  "pm.test('响应时间 < 12s', function () {",
+                  "    pm.expect(pm.response.responseTime).to.be.below(12000);",
+                  "});",
+                  "",
+                  "pm.test('包含标题与 UP 主信息', function () {",
+                  "    pm.expect(json.data.title).to.be.a('string').and.not.empty;",
+                  "    pm.expect(json.data.owner.name).to.be.a('string');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "User-Agent",
+                "value": "{{user_agent}}",
+                "type": "text"
+              },
+              {
+                "key": "Referer",
+                "value": "{{referer}}",
+                "type": "text"
+              },
+              {
+                "key": "Cookie",
+                "value": "SESSDATA={{SESSDATA}}; bili_jct={{bili_jct}}; DedeUserID={{DedeUserID}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{base_url}}/x/web-interface/view?bvid={{test_bvid}}",
+            "description": "对应主窗口解析 BV 号、获取封面与元数据的逻辑。"
+          },
+          "response": []
+        },
+        {
+          "name": "无效 BV 号（异常用例）",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('HTTP 状态码为 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('无效 BV 时业务 code 非 0', function () {",
+                  "    pm.expect(json.code).to.not.eql(0);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "User-Agent",
+                "value": "{{user_agent}}",
+                "type": "text"
+              },
+              {
+                "key": "Referer",
+                "value": "{{referer}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{base_url}}/x/web-interface/view?bvid=BV0000000000",
+            "description": "负向测试：验证系统对非法 BV 号应有错误处理（接口返回非 0 code）。"
+          },
+          "response": []
+        }
+      ],
+      "description": "视频详情接口，用于封面加载与元数据展示"
+    }
+  ],
+  "variable": [
+    {
+      "key": "bvid",
+      "value": ""
+    }
+  ]
+}

@@ -1,4 +1,6 @@
 # 我的歌单 组件
+from __future__ import annotations
+
 import os
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,

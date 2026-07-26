@@ -12,7 +12,8 @@ import os
 block_cipher = None
 
 # ── 工程根目录 ─────────────────────────────────────────────────────────
-ROOT = os.path.dirname(os.path.abspath(SPEC))
+SPEC_DIR = os.path.dirname(os.path.abspath(SPEC))
+ROOT = os.path.abspath(os.path.join(SPEC_DIR, os.pardir))
 
 a = Analysis(
     [os.path.join(ROOT, 'run.py')],
@@ -20,7 +21,12 @@ a = Analysis(
     binaries=[],
     datas=[
         # 初始配置（可选；运行时若不存在会自动创建）
-        (os.path.join(ROOT, 'config', 'settings.json'), 'config'),
+        *(
+            [(os.path.join(ROOT, 'config', 'settings.json'), 'config')]
+            if os.path.exists(os.path.join(ROOT, 'config', 'settings.json'))
+            else []
+        ),
+        (os.path.join(ROOT, 'resources_rc.py'), '.'),
         # B站 Cookie（如果存在则一并打包，否则用户自行放置）
         *(
             [(os.path.join(ROOT, 'bilibili_cookies.txt'), '.')]
@@ -93,7 +99,7 @@ exe = EXE(
     icon=os.path.join(ROOT, 'icons', 'app.ico') if os.path.exists(
         os.path.join(ROOT, 'icons', 'app.ico')
     ) else None,
-    version=os.path.join(ROOT, 'version_info.txt'),
+    version=os.path.join(SPEC_DIR, 'version_info.txt'),
 )
 
 coll = COLLECT(

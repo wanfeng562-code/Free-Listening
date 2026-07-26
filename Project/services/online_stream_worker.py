@@ -8,6 +8,8 @@
     stream_failed(error_msg: str)                   — 提取失败
 """
 
+from __future__ import annotations
+
 import os
 
 from PyQt6.QtCore import QThread, pyqtSignal

@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
     QComboBox, QFileDialog, QDialog, QDialogButtonBox, QTextBrowser,
     QInputDialog, QStackedWidget,
 )
-from PyQt6.QtCore import Qt, QTimer, QUrl
+from PyQt6.QtCore import Qt, QTimer, QUrl, QSize
 from PyQt6.QtGui import QFont, QKeySequence, QDesktopServices, QAction
 
 from .MainWindow_ui import Ui_MainWindow
@@ -63,6 +63,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+        self._configure_resize_behavior()
         # ── 布局预处理（必须在 _init_extra_ui 之前先做一部分）─────
         # 1. 主垂直布局：content区+播控条
         self.mainVerticalLayout.setStretch(0, 1)   # contentAreaWidget 吸收所有剩余高度
@@ -129,6 +130,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._init_play_modes()         # 播放模式
         self._init_play_queue_panel()   # 播放队列面板
         self._init_account_panel()
+        self._configure_compact_window_layout()
         self._init_operation_log()
         self._setup_menus()             # 菜单栏功能实现
         self._apply_startup_config()
@@ -140,16 +142,125 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         # Qt6 在 Windows 上最大化时有时使用 screen().geometry()（包含任务栏区域）
         # 而非 availableGeometry()，导致窗口底部被任务栏遮住。
         # 将主窗口的最大高度限制为屏幕可用高度即可修复。
-        try:
-            from PyQt6.QtWidgets import QApplication as _QApp
-            _avail = _QApp.primaryScreen().availableGeometry()
-            self.setMaximumSize(_avail.width(), _avail.height())
-        except Exception:
-            pass
+        self.setMaximumSize(16777215, 16777215)
 
     # ══════════════════════════════════════════════════
     # UI 初始化
     # ══════════════════════════════════════════════════
+
+    def _configure_resize_behavior(self):
+        self.setMinimumSize(900, 560)
+        self.setMaximumSize(16777215, 16777215)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.centralwidget.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.contentAreaWidget.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.centerContent.setMinimumSize(0, 0)
+        self.centerContent.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.contentStackedWidget.setMinimumSize(0, 0)
+        self.contentStackedWidget.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored
+        )
+        for i in range(self.contentStackedWidget.count()):
+            self._set_page_resizable(self.contentStackedWidget.widget(i))
+        self.statusbar.setSizeGripEnabled(True)
+
+    def _set_page_resizable(self, widget):
+        if not widget:
+            return
+        widget.setMinimumSize(0, 0)
+        widget.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+
+    def _set_content_page(self, index: int):
+        before = QSize(self.size())
+        normal = self.isVisible() and not self.isMaximized() and not self.isFullScreen()
+        self.contentStackedWidget.setCurrentIndex(index)
+        self._set_page_resizable(self.contentStackedWidget.widget(index))
+        if normal and self.size() != before:
+            QTimer.singleShot(0, lambda s=before: self.resize(s))
+
+    def _configure_compact_window_layout(self):
+        self.leftSidebar.setFixedWidth(220)
+        self.leftSidebarLayout.setContentsMargins(0, 12, 0, 10)
+        self.leftSidebarLayout.setSpacing(3)
+        self.leftSidebar.setStyleSheet("""
+            QWidget#leftSidebar {
+                background-color: #2c3e50;
+            }
+            QPushButton {
+                background-color: transparent;
+                color: white;
+                text-align: left;
+                padding: 0 18px;
+                border: none;
+                font-size: 14px;
+                min-height: 42px;
+            }
+            QPushButton:hover {
+                background-color: #34495e;
+            }
+            QPushButton:checked {
+                background-color: #1abc9c;
+                font-weight: bold;
+            }
+        """)
+
+        nav_buttons = [
+            self.btnOnlineSearch, self.btnLocalLibrary,
+            self.btnDownloadManager, self.btnDataStatistics, self.btnSettings,
+            getattr(self, "_btn_playlist_nav", None),
+            getattr(self, "_btn_now_playing_nav", None),
+            getattr(self, "_btn_online_library_nav", None),
+        ]
+        for btn in nav_buttons:
+            if not btn:
+                continue
+            btn.setMinimumHeight(42)
+            btn.setMaximumHeight(46)
+            btn.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
+
+        self.logoLabel.setMinimumHeight(64)
+        self.logoLabel.setMaximumHeight(72)
+
+        if hasattr(self, "_accountPanel"):
+            self._accountPanel.setMaximumHeight(96)
+            self._accountPanel.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
+        if hasattr(self, "_reloadCookieBtn"):
+            self._reloadCookieBtn.setMinimumHeight(26)
+
+        for btn in (self._btnKw, self._btnUrl, self.btnSearch, self.btnDownloadTask):
+            btn.setFixedHeight(34)
+            btn.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+            )
+        self.searchInput.setMinimumHeight(38)
+        self.searchInput.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+
+        self.rightSidebar.setFixedWidth(280)
+        self.rightSidebarLayout.setContentsMargins(12, 14, 12, 12)
+        self.rightSidebarLayout.setSpacing(10)
+        self.labelCoverImage.setMinimumSize(0, 112)
+        self.labelCoverImage.setMaximumSize(256, 128)
+        for btn in (self.btnOpenFolder, self.btnRename, self.btnAddTag):
+            btn.setMinimumHeight(30)
+            btn.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
 
     def _init_extra_ui(self):
         self._insert_mode_toggle()
@@ -359,12 +470,12 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.btnPlaylist.clicked.connect(self._toggle_play_queue)
 
     def _init_ui_state(self):
-        self.contentStackedWidget.setCurrentIndex(0)
+        self._set_content_page(0)
         self._refresh_local_library()
         self._update_nav_buttons(0)
 
     def _init_ui_state(self):
-        self.contentStackedWidget.setCurrentIndex(0)
+        self._set_content_page(0)
         self._refresh_local_library()
         self._update_nav_buttons(0)
 
@@ -823,7 +934,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         # 刷新读取最新配置值
         if hasattr(self, '_settings_widget'):
             self._settings_widget._load_values()
-        self.contentStackedWidget.setCurrentIndex(
+        self._set_content_page(
             getattr(self, '_settings_page_index', 0)
         )
         self._set_search_bar_visible(False)
@@ -1034,7 +1145,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             QMessageBox.warning(self, "提示", "请先输入关键词或 BV 号")
             return
 
-        self.contentStackedWidget.setCurrentIndex(0)
+        self._set_content_page(0)
         self._clear_cards()
 
         if self._search_mode == "keyword":
@@ -1424,20 +1535,20 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.parseProgressBar.setVisible(False)
 
     def _switch_to_online_search(self):
-        self.contentStackedWidget.setCurrentIndex(0)
+        self._set_content_page(0)
         self._update_nav_buttons(0)
         self._set_search_bar_visible(True)
         self.log_action("切换到《在线搜索》模块")
 
     def _switch_to_local_library(self):
-        self.contentStackedWidget.setCurrentIndex(1)
+        self._set_content_page(1)
         self._update_nav_buttons(1)
         self._set_search_bar_visible(False)
         self._refresh_local_library()
         self.log_action("切换到《本地媒体库》")
 
     def _switch_to_download_manager(self):
-        self.contentStackedWidget.setCurrentIndex(2)
+        self._set_content_page(2)
         self._update_nav_buttons(2)
         self._set_search_bar_visible(False)
         if hasattr(self, '_download_manager_widget') and self._download_manager_widget:
@@ -1445,7 +1556,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.log_action("切换到《下载管理》")
 
     def _switch_to_data_statistics(self):
-        self.contentStackedWidget.setCurrentIndex(3)
+        self._set_content_page(3)
         self._update_nav_buttons(3)
         self._set_search_bar_visible(False)
         self._refresh_statistics()
@@ -1487,6 +1598,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self._library_widget.delete_media_requested.connect(
                 self._on_library_delete_media
             )
+            self._set_page_resizable(page)
+            self._set_page_resizable(self._library_widget)
             old_layout.addWidget(self._library_widget)
 
             # 立即加载数据
@@ -1512,6 +1625,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         # 快捷键设置卡片（内嵌到设置页最后）
         self._hotkey_settings_widget = HotkeySettingsWidget(page)
         self._hotkey_settings_widget.changed.connect(self._on_hotkeys_changed)
+        self._set_page_resizable(page)
+        self._set_page_resizable(self._settings_widget)
+        self._set_page_resizable(self._hotkey_settings_widget)
         lay.addWidget(self._hotkey_settings_widget)
 
         self.contentStackedWidget.addWidget(page)
@@ -1525,7 +1641,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def _close_settings_page(self):
         """s设置页返回上一个页面"""
         prev = getattr(self, '_settings_prev_page', 1)
-        self.contentStackedWidget.setCurrentIndex(prev)
+        self._set_content_page(prev)
         playlist_idx = getattr(self, '_playlist_page_index', -1)
         if prev == playlist_idx:
             self._update_nav_buttons(4)
@@ -1570,6 +1686,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         )
         # 信号：单击曲目→右侧详情栏
         self._playlist_widget.item_selected.connect(self._on_library_item_selected)
+        self._set_page_resizable(page)
+        self._set_page_resizable(self._playlist_widget)
         lay.addWidget(self._playlist_widget)
 
         self.contentStackedWidget.addWidget(page)
@@ -1610,7 +1728,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         idx = getattr(self, '_playlist_page_index', -1)
         if idx < 0:
             return
-        self.contentStackedWidget.setCurrentIndex(idx)
+        self._set_content_page(idx)
         self._update_nav_buttons(4)
         self._set_search_bar_visible(False)
         # 更新媒体库右键菜单中的歌单列表
@@ -2787,6 +2905,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         # ── 媒体区：QStackedWidget（index 0=视频，index 1=封面）──────
         self._np_media_stack = QStackedWidget()
         self._np_media_stack.setMinimumSize(0, 0)
+        self._np_media_stack.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored
+        )
 
         # 视频输出控件
         self._np_video_widget = QVideoWidget()
@@ -2851,6 +2972,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._now_playing_page_index = self.contentStackedWidget.indexOf(
             self._now_playing_page
         )
+        self._set_page_resizable(self._now_playing_page)
 
     def _init_now_playing_nav_btn(self):
         """在左侧导航栏「我的歌单」按钮之后插入「正在播放」按钮"""
@@ -2892,7 +3014,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         idx = getattr(self, '_now_playing_page_index', -1)
         if idx < 0:
             return
-        self.contentStackedWidget.setCurrentIndex(idx)
+        self._set_content_page(idx)
         # 动态计算 _btn_now_playing_nav 的实际位置（固定4个基础按钮 + 可选歌单按钮）
         _nav_idx = 4
         if hasattr(self, '_btn_playlist_nav'):
@@ -3645,6 +3767,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._online_library_widget.item_selected.connect(
             self._on_online_library_item_selected
         )
+        self._set_page_resizable(page)
+        self._set_page_resizable(self._online_library_widget)
         lay.addWidget(self._online_library_widget)
 
         self.contentStackedWidget.addWidget(page)
@@ -3688,7 +3812,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         idx = getattr(self, '_online_library_page_index', -1)
         if idx < 0:
             return
-        self.contentStackedWidget.setCurrentIndex(idx)
+        self._set_content_page(idx)
         self._set_search_bar_visible(False)
         for btn in [self.btnOnlineSearch, self.btnLocalLibrary,
                     self.btnDownloadManager, self.btnDataStatistics]:

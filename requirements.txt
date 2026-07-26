@@ -4,7 +4,7 @@
 # PyQt6 - GUI框架
 PyQt6>=6.4.0
 # PyQt6 多媒体支持（内置播放器所需）
-PyQt6-Qt6-Multimedia>=6.4.0
+# PyQt6-Multimedia>=6.4.0
 
 # yt-dlp - 音视频下载核心
 yt-dlp>=2023.10.13
@@ -17,6 +17,8 @@ requests>=2.31.0
 
 # 数据统计图表（数据统计模块所需）
 matplotlib>=3.5.0
+# NumPy 2.x 与部分旧版 matplotlib / 二进制扩展不兼容，锁定 1.x
+numpy>=1.21.0,<2
 
 # 全局快捷键支持（可选，缺失时仅本地 QShortcut 生效）
 keyboard>=0.13.5

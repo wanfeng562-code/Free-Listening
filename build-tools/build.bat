@@ -1,5 +1,6 @@
 @echo off
 chcp 65001 > nul
+pushd "%~dp0.."
 echo ============================================
 echo   本地音视频管理系统 - 打包脚本
 echo ============================================
@@ -48,7 +49,7 @@ echo   完成。
 :: ── 5. 执行 PyInstaller 打包 ─────────────────────────────────────────
 echo [步骤 4/4] 正在打包，请稍候...
 echo.
-pyinstaller build.spec
+pyinstaller "build-tools\build.spec"
 if errorlevel 1 (
     echo.
     echo [错误] 打包失败，请检查上方错误信息
@@ -69,3 +70,4 @@ echo   2. 如需使用 B 站下载，请将 bilibili_cookies.txt 放到 EXE 同�
 echo   3. 如需分发，将整个 dist\LocalMedia\ 文件夹打包为 ZIP 即可
 echo.
 pause
+popd

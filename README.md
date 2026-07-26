@@ -69,7 +69,7 @@ Project/
 ## 安装与运行
 
 ### 1. 环境要求
-- Python 3.8+
+- Python 3.9+（推荐 3.10+；3.9 需使用本项目当前代码，勿使用 `str | None` 等未加 future 注解的旧副本）
 - PyQt6
 - yt-dlp
 - mutagen
