@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Only the main local FreeListen window can operate native playback and select files.",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:allow-open", "core:window:allow-is-fullscreen", "core:window:allow-set-fullscreen", "core:window:allow-is-always-on-top", "core:window:allow-set-always-on-top", "core:window:allow-set-size", "core:window:allow-set-min-size"]
+}

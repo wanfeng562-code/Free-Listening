@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FreeListen",
+  "version": "2.0.0-alpha.4",
+  "identifier": "io.freelisten.desktop",
+  "build": {
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../frontend/dist"
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "自由听 · FreeListen", "width": 1280, "height": 850, "minWidth": 880, "minHeight": 600 }],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; img-src 'self' data: blob: https: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; media-src 'self' http://127.0.0.1:*; font-src 'self'"
+    }
+  },
+  "bundle": { "active": true, "targets": ["nsis"], "icon": ["icons/icon.ico"], "externalBin": [] }
+}

@@ -148,6 +148,7 @@ class TaskCard(QFrame):
         task.phase_changed.connect(self._on_phase)
         task.task_finished.connect(self._on_finished)
         task.task_failed.connect(self._on_failed)
+        task.task_cancelled.connect(lambda: self._statusLabel.setText("已取消"))
 
     @pyqtSlot(int)
     def _on_progress(self, v: int):

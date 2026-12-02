@@ -7,6 +7,10 @@ import os
 def _find_cookie_file() -> str | None:
     """从可能的位置寻找 bilibili_cookies.txt，返回绝对路径或 None"""
     # 从 adapter.py 所在目录向上两级（Project/core → Project → 项目根）
+    from .bilibili_account import get_cookie_file_path
+    configured = get_cookie_file_path()
+    if configured:
+        return configured
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [
         os.path.join(here, '..', '..', 'bilibili_cookies.txt'),   # 项目根
@@ -129,8 +133,8 @@ class YtDlpAdapter:
         Returns:
             dict: {'file_path': '下载的文件路径', 'title': '标题', ...}
         """
-        import glob
         os.makedirs(save_path, exist_ok=True)
+        completed_paths = []
 
         # 判断是否为合并格式（如 "30064+30280"），需要 ffmpeg 合并
         is_combined = bool(format_id and '+' in str(format_id))
@@ -139,6 +143,7 @@ class YtDlpAdapter:
             'outtmpl': f'{save_path}/%(title)s.%(ext)s',
             'quiet': False,
             'no_warnings': False,
+            'post_hooks': [lambda path: completed_paths.append(path)],
         })
 
         if format_id:
@@ -171,16 +176,11 @@ class YtDlpAdapter:
                     info = dict(info)
                     info['ext'] = 'mp4'
 
-                filename = ydl.prepare_filename(info)
+                filename = completed_paths[-1] if completed_paths else ydl.prepare_filename(info)
 
                 # 文件不存在时尝试模糊匹配（yt-dlp 有时调整扩展名）
                 if not os.path.exists(filename):
-                    safe_title = info.get('title', '*').replace('/', '_').replace('\\', '_')
-                    candidates = glob.glob(os.path.join(save_path, f"{safe_title}.*"))
-                    if candidates:
-                        filename = max(candidates, key=os.path.getmtime)
-                    else:
-                        raise FileNotFoundError(f"下载完成但文件不存在: {filename}")
+                    raise FileNotFoundError("处理引擎未返回有效的最终文件路径")
 
                 return {
                     'file_path': filename,

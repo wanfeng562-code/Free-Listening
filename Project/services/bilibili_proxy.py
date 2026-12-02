@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests as _requests
 import urllib3
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
 
 _DEFAULT_HEADERS = {
     "Referer":    "https://www.bilibili.com/",
@@ -51,7 +51,7 @@ def _make_handler(target_url: str, extra_headers: dict) -> type:
     headers = {**_DEFAULT_HEADERS, **extra_headers}
     # 每个代理实例共享一个 Session，复用 TCP 连接，避免 CDN 频繁重置
     session = _requests.Session()
-    session.verify = False
+    session.verify = True
 
     class _Handler(BaseHTTPRequestHandler):
         _target = target_url
@@ -71,7 +71,7 @@ def _make_handler(target_url: str, extra_headers: dict) -> type:
                     headers=req_headers,
                     stream=True,
                     timeout=(15, 60),   # (connect_timeout, read_timeout)
-                    verify=False,
+                    verify=True,
                 )
                 self.send_response(resp.status_code)
                 for key, val in resp.headers.items():
@@ -110,7 +110,7 @@ def _make_handler(target_url: str, extra_headers: dict) -> type:
                     self._target,
                     headers=req_headers,
                     timeout=30,
-                    verify=False,
+                    verify=True,
                 )
                 self.send_response(resp.status_code)
                 for key, val in resp.headers.items():
@@ -168,6 +168,7 @@ class BilibiliStreamProxy:
         if self._server:
             try:
                 self._server.shutdown()
+                self._server.server_close()
             except Exception:
                 pass
             self._server = None

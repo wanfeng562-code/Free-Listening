@@ -20,19 +20,7 @@ a = Analysis(
     pathex=[ROOT],
     binaries=[],
     datas=[
-        # 初始配置（可选；运行时若不存在会自动创建）
-        *(
-            [(os.path.join(ROOT, 'config', 'settings.json'), 'config')]
-            if os.path.exists(os.path.join(ROOT, 'config', 'settings.json'))
-            else []
-        ),
         (os.path.join(ROOT, 'resources_rc.py'), '.'),
-        # B站 Cookie（如果存在则一并打包，否则用户自行放置）
-        *(
-            [(os.path.join(ROOT, 'bilibili_cookies.txt'), '.')]
-            if os.path.exists(os.path.join(ROOT, 'bilibili_cookies.txt'))
-            else []
-        ),
     ],
     hiddenimports=[
         # PyQt6 多媒体模块

@@ -474,11 +474,6 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._refresh_local_library()
         self._update_nav_buttons(0)
 
-    def _init_ui_state(self):
-        self._set_content_page(0)
-        self._refresh_local_library()
-        self._update_nav_buttons(0)
-
     # ════════════════════════════════════════════════
     # 全局主题
     # ════════════════════════════════════════════════
@@ -1751,7 +1746,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self._playlist_idx = start_idx - 1  # play_media 内部会做 +1，但这里直接指定
         m = media_list[start_idx]
         self._playlist_idx = start_idx
-        self.play_media(m.get("file_path", ""), m.get("title", ""), go_to_player=True)
+        self._play_playlist_item(m)
         # 刷新队列显示
         if hasattr(self, '_play_queue_widget') and self._play_queue_widget.isVisible():
             self._play_queue_widget.refresh(self._playlist, self._playlist_idx)

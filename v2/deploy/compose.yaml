@@ -1,0 +1,35 @@
+services:
+  app:
+    build:
+      context: ../..
+      dockerfile: v2/deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      FREELISTEN_PASSWORD_HASH: ${FREELISTEN_PASSWORD_HASH:?Configure an Argon2 administrator password hash}
+      FREELISTEN_SECRET_KEY: ${FREELISTEN_SECRET_KEY:?Configure a Fernet encryption key}
+      FREELISTEN_SECURE_COOKIES: "true"
+    volumes:
+      - app-data:/data
+    networks: [private]
+  proxy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    environment:
+      FREELISTEN_DOMAIN: ${FREELISTEN_DOMAIN:?Configure your domain}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    networks: [private]
+networks:
+  private:
+volumes:
+  app-data:
+  caddy-data:
+  caddy-config:

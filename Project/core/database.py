@@ -6,33 +6,33 @@ from typing import List, Dict, Optional
 
 class DatabaseManager:
     """数据库管理器 - 单例模式"""
-    
+
     _instance = None
     _db_path = './data/media_library.db'
-    
+
     def __new__(cls):
         """单例模式实现"""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
         return cls._instance
-    
+
     def __init__(self):
         """初始化数据库连接"""
         if self._initialized:
             return
-            
+
         # 确保数据目录存在
         os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
-        
+
         self.conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row  # 支持字典式访问
         self.cursor = self.conn.cursor()
-        
+
         # 创建表结构
         self._create_tables()
         self._initialized = True
-    
+
     def _create_tables(self):
         """创建数据库表"""
         # 媒体资产表
@@ -52,7 +52,7 @@ class DatabaseManager:
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
-        
+
         # 下载历史表
         self.cursor.execute('''
             CREATE TABLE IF NOT EXISTS download_history (
@@ -148,10 +148,15 @@ class DatabaseManager:
             插入的记录ID
         """
         self.cursor.execute('''
-            INSERT OR REPLACE INTO media_assets 
-            (title, artist, album, duration, file_path, file_size, format, 
+            INSERT INTO media_assets
+            (title, artist, album, duration, file_path, file_size, format,
              thumbnail_url, source_url, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(file_path) DO UPDATE SET
+                title=excluded.title, artist=excluded.artist, album=excluded.album,
+                duration=excluded.duration, file_size=excluded.file_size,
+                format=excluded.format, thumbnail_url=excluded.thumbnail_url,
+                source_url=excluded.source_url, updated_at=excluded.updated_at
         ''', (
             media_info.get('title'),
             media_info.get('artist') or media_info.get('uploader'),
@@ -165,8 +170,9 @@ class DatabaseManager:
             datetime.now()
         ))
         self.conn.commit()
-        return self.cursor.lastrowid
-    
+        self.cursor.execute('SELECT id FROM media_assets WHERE file_path = ?', (media_info['file_path'],))
+        return self.cursor.fetchone()[0]
+
     def query_all_media(self) -> List[Dict]:
         """查询所有媒体资产"""
         self.cursor.execute('''
@@ -175,33 +181,34 @@ class DatabaseManager:
             FROM media_assets
             ORDER BY created_at DESC
         ''')
-        
+
         rows = self.cursor.fetchall()
         return [dict(row) for row in rows]
-    
+
     def query_media_by_id(self, media_id: int) -> Optional[Dict]:
         """根据ID查询媒体"""
         self.cursor.execute('''
             SELECT * FROM media_assets WHERE id = ?
         ''', (media_id,))
-        
+
         row = self.cursor.fetchone()
         return dict(row) if row else None
-    
+
     def delete_media(self, media_id: int) -> bool:
         """删除媒体资产"""
+        self.cursor.execute('DELETE FROM playlist_items WHERE media_id = ?', (media_id,))
         self.cursor.execute('''
             DELETE FROM media_assets WHERE id = ?
         ''', (media_id,))
         self.conn.commit()
         return self.cursor.rowcount > 0
-    
+
     def count_media(self) -> int:
         """统计媒体总数"""
         self.cursor.execute('SELECT COUNT(*) FROM media_assets')
         return self.cursor.fetchone()[0]
-    
-    def add_download_history(self, url: str, title: str, status: str, 
+
+    def add_download_history(self, url: str, title: str, status: str,
                             file_path: str = None, error_msg: str = None):
         """添加下载历史记录"""
         self.cursor.execute('''
@@ -209,7 +216,7 @@ class DatabaseManager:
             VALUES (?, ?, ?, ?, ?)
         ''', (url, title, status, file_path, error_msg))
         self.conn.commit()
-    
+
     def get_download_history(self, limit: int = 50) -> List[Dict]:
         """获取下载历史"""
         self.cursor.execute('''
@@ -217,10 +224,10 @@ class DatabaseManager:
             ORDER BY download_time DESC
             LIMIT ?
         ''', (limit,))
-        
+
         rows = self.cursor.fetchall()
         return [dict(row) for row in rows]
-    
+
     def search_media(self, keyword: str) -> List[Dict]:
         """搜索媒体（按标题或艺术家）"""
         self.cursor.execute('''
@@ -228,10 +235,10 @@ class DatabaseManager:
             WHERE title LIKE ? OR artist LIKE ?
             ORDER BY created_at DESC
         ''', (f'%{keyword}%', f'%{keyword}%'))
-        
+
         rows = self.cursor.fetchall()
         return [dict(row) for row in rows]
-    
+
     def close(self):
         """关闭数据库连接"""
         if hasattr(self, 'conn'):
@@ -286,6 +293,7 @@ class DatabaseManager:
 
     def delete_playlist(self, playlist_id: int):
         """删除歌单（级联删除曲目关联）"""
+        self.cursor.execute('DELETE FROM playlist_items WHERE playlist_id = ?', (playlist_id,))
         self.cursor.execute('DELETE FROM playlists WHERE id = ?', (playlist_id,))
         self.conn.commit()
 
@@ -468,7 +476,7 @@ class DatabaseManager:
 
     def add_online_media(self, info: Dict) -> int:
         """添加或更新在线媒体记录，返回 id。
-        
+
         info 字段（均可选，除 page_url）：
           title, author, duration, page_url, bvid,
           thumbnail_url, platform, view_count, description
@@ -547,6 +555,7 @@ class DatabaseManager:
 
     def delete_online_media(self, media_id: int) -> bool:
         """删除在线媒体记录，返回是否成功"""
+        self.cursor.execute('DELETE FROM playlist_items WHERE online_media_id = ?', (media_id,))
         self.cursor.execute('DELETE FROM online_media WHERE id = ?', (media_id,))
         self.conn.commit()
         return self.cursor.rowcount > 0

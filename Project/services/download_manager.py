@@ -44,6 +44,7 @@ class DownloadManager(QObject):
         # 连接任务的信号到管理器的槽
         task.task_finished.connect(self._on_task_finished)
         task.task_failed.connect(self._on_task_failed)
+        task.task_cancelled.connect(self._on_task_cancelled)
         
         self.tasks.append(task)
         self._try_start_tasks() # 尝试启动任务
@@ -56,7 +57,7 @@ class DownloadManager(QObject):
         """尝试启动任务(控制并发)"""
         if len(self.active_tasks) < self.max_concurrent:
             for task in self.tasks:
-                if task not in self.active_tasks and not task.isRunning():
+                if task not in self.active_tasks and not task.isRunning() and not task._is_cancelled:
                     task.start()
                     self.active_tasks.append(task)
                     break # 每次只启动一个任务，等待下次调用再启动下一个
@@ -98,3 +99,6 @@ class DownloadManager(QObject):
     def get_active_count(self) -> int:
         """获取当前活跃任务数量"""
         return len(self.active_tasks)
+
+    def _on_task_cancelled(self):
+        self._on_task_failed("任务已取消")

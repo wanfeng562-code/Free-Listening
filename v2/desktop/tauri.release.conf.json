@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "useLocalToolsDir": true,
+    "externalBin": ["binaries/freelisten-service", "binaries/mpv", "binaries/ffmpeg", "binaries/ffprobe"],
+    "resources": { "runtime/": "" }
+  }
+}

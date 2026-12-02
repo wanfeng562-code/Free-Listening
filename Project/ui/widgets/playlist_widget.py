@@ -385,36 +385,11 @@ class PlaylistWidget(QWidget):
         row = index.row()
         if 0 <= row < len(self._tracks):
             t = self._tracks[row]
-            if t.get("is_online"):
-                self.play_online_requested.emit({
-                    "title":     t.get("title", ""),
-                    "author":    t.get("artist", ""),
-                    "bvid":      t.get("bvid", ""),
-                    "page_url":  t.get("page_url", "") or t.get("file_path", ""),
-                    "url":       t.get("page_url", "") or t.get("file_path", ""),
-                    "thumbnail": t.get("thumbnail_url", ""),
-                    "duration":  t.get("duration", 0),
-                    "platform":  "bilibili",
-                })
-                return
-            fp = t.get("file_path", "")
-            if not fp or not os.path.exists(fp):
-                QMessageBox.warning(self, "文件不存在", f"找不到文件：\n{fp}")
-                return
-            # 仅传递本地曲目列表，跳过在线项
-            local_tracks = [t2 for t2 in self._tracks if not t2.get("is_online")]
-            local_row = sum(1 for t2 in self._tracks[:row] if not t2.get("is_online"))
-            self.play_list_requested.emit(local_tracks, local_row)
+            self.play_list_requested.emit(list(self._tracks), row)
 
     def _play_all(self):
-        if not self._tracks:
-            return
-        # 仅将本地曲目加入播放列表；在线曲目需单独播放
-        local_tracks = [t for t in self._tracks if not t.get("is_online")]
-        if not local_tracks:
-            QMessageBox.information(self, "提示", "歌单内全部为在线媒体，请双击单首播放。")
-            return
-        self.play_list_requested.emit(local_tracks, 0)
+        if self._tracks:
+            self.play_list_requested.emit(list(self._tracks), 0)
 
     # ──────────────────────── 歌单操作 ────────────────────────
     def _create_playlist(self):
